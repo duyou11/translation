@@ -1,0 +1,17 @@
+{
+  "api_key": "",
+  "base_url": "https://api.openai.com/v1",
+  "model": "gpt-4o-mini",
+  "translation_mode": "ai",
+  "auto_fallback_enabled": true,
+  "offline_lookup_mode": "ollama",
+  "ollama_base_url": "http://localhost:11434/v1",
+  "ollama_model": "qwen2.5:7b",
+  "argos_model_dir": "models/argos",
+  "tts_model_dir": "models/tts",
+  "tts_voice": "af_heart",
+  "tts_speed": 1.0,
+  "hotkey": "alt+space",
+  "selection_enabled": true,
+  "drag_threshold": 10
+}

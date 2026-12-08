@@ -1,0 +1,8 @@
+* text=auto eol=lf
+*.bat text eol=crlf
+*.vbs text eol=crlf
+*.ico binary
+*.png binary
+*.onnx binary
+*.bin binary
+*.argosmodel binary

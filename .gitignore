@@ -1,0 +1,17 @@
+# 私密运行配置（包含 API Key，切勿提交；请参考 config.example.json）
+config.json
+
+# 需手动下载的大型离线模型文件（保留目录说明文件，仅忽略二进制权重）
+models/argos/*.argosmodel
+models/tts/*.onnx
+models/tts/*.bin
+
+# Python 编译缓存与本地临时文件
+__pycache__/
+*.pyc
+*.log
+*.tmp
+
+# 本机绝对路径快捷方式与编辑器本地配置
+*.lnk
+.vscode/

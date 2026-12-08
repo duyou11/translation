@@ -1,0 +1,16 @@
+# 核心界面、系统监听与大模型接口（必需）
+PySide6>=6.6.0
+pynput>=1.7.6
+keyboard>=0.13.5
+pyperclip>=1.8.2
+openai>=1.30.0
+
+# 本地英文句法结构标注（推荐：所有模式均用于毫秒级彩色句法下划线标注）
+spacy>=3.7.0
+
+# 纯离线美语朗读语音引擎（可选：Kokoro-82M ONNX）
+kokoro-onnx>=0.6.0
+numpy>=2.0.0
+
+# 方案 A 纯离线神经机翻（可选：Argos Translate；方案 B Ollama 直接复用 openai 协议无需额外包）
+# argostranslate>=1.9.6

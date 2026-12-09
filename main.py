@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import sys
+import tempfile
 import traceback
 from pathlib import Path
 
@@ -100,9 +102,70 @@ def _create_instance_server(on_show_requested) -> QLocalServer:
     return server
 
 
+def _ensure_windows_shortcut(shortcut_path: Path | None = None) -> bool:
+    """Auto-create '地道美语翻译.lnk' pointing to the current env's pythonw.exe on first run (Windows)."""
+    if sys.platform != "win32":
+        return False
+
+    lnk_path = shortcut_path or (APP_ROOT / "地道美语翻译.lnk")
+    if lnk_path.exists():
+        return True
+
+    exe_path = Path(sys.executable).resolve()
+    pythonw = exe_path.parent / "pythonw.exe"
+    target_exe = pythonw if pythonw.is_file() else exe_path
+    main_script = (APP_ROOT / "main.py").resolve()
+    icon_file = (APP_ROOT / "app_icon.ico").resolve()
+
+    def _vbs_escape(value: str) -> str:
+        return value.replace('"', '""')
+
+    lines = [
+        'Set sh = CreateObject("WScript.Shell")',
+        f'Set lnk = sh.CreateShortcut("{_vbs_escape(str(lnk_path))}")',
+        f'lnk.TargetPath = "{_vbs_escape(str(target_exe))}"',
+        f'lnk.Arguments = """{_vbs_escape(str(main_script))}"""',
+        f'lnk.WorkingDirectory = "{_vbs_escape(str(APP_ROOT))}"',
+        'lnk.Description = "地道美语翻译 - 跨软件全局划词与离线美语学习工具"',
+    ]
+    if icon_file.is_file():
+        lines.append(f'lnk.IconLocation = "{_vbs_escape(str(icon_file))}, 0"')
+    lines.append("lnk.Save")
+
+    vbs_path: Path | None = None
+    try:
+        with tempfile.NamedTemporaryFile(
+            mode="wb",
+            suffix=".vbs",
+            prefix="agy_mklnk_",
+            delete=False,
+        ) as tmp:
+            vbs_path = Path(tmp.name)
+            # UTF-16LE with BOM ensures WScript natively handles Chinese shortcut filenames & descriptions
+            tmp.write(("\r\n".join(lines) + "\r\n").encode("utf-16"))
+
+        creation_flags = getattr(subprocess, "CREATE_NO_WINDOW", 0x08000000)
+        subprocess.run(
+            ["wscript.exe", "//B", "//NoLogo", str(vbs_path)],
+            timeout=6,
+            check=False,
+            creationflags=creation_flags,
+        )
+        return lnk_path.is_file()
+    except Exception:
+        return False
+    finally:
+        if vbs_path is not None:
+            try:
+                vbs_path.unlink(missing_ok=True)
+            except OSError:
+                pass
+
+
 def main() -> int:
     _ensure_conda_dll_paths()
     _install_exception_logger()
+    _ensure_windows_shortcut()
 
     # Deferred imports so conda DLL paths are active before importing OpenAI / SSL
     from app.controller import AppController

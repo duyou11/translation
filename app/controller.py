@@ -14,7 +14,9 @@ from app.os_monitor import (
     GlobalHotkeyManager,
     GlobalMouseMonitor,
     SelectionCaptureWorker,
+    get_foreground_window_rect,
     is_excluded_foreground_window,
+    is_modifier_key_pressed,
 )
 from app.translator import (
     AnalysisWorker,
@@ -49,8 +51,8 @@ class AppController(QObject):
         self._lookup_popup: Optional[OfflineLookupPopup] = None
         self._settings_dialog: Optional[SettingsDialog] = None
 
-        # OS monitors
-        self.clipboard_extractor = ClipboardExtractor()
+        # OS monitors (settle_delay=0.02s since capture now runs ONLY on explicit click of the float button)
+        self.clipboard_extractor = ClipboardExtractor(settle_delay=0.02, copy_wait=0.09)
         self.mouse_monitor = GlobalMouseMonitor(
             drag_threshold=cfg.drag_threshold,
             enabled=cfg.selection_enabled,
@@ -62,7 +64,11 @@ class AppController(QObject):
         self._capture_seq = 0
         self._drag_started_inside_app = False
         self._drag_started_in_excluded_app = False
-        self._pending_text = ""
+        self._drag_started_modifier = False
+        self._drag_started_hwnd = 0
+        self._drag_started_rect: tuple[int, int, int, int] = (0, 0, 0, 0)
+        self._drag_started_raw_pos: tuple[int, int] = (0, 0)
+        self._pending_direction = "auto"
         self._pending_anchor = QPoint()
 
         # Track active QThreads to avoid premature GC while running
@@ -212,13 +218,33 @@ class AppController(QObject):
         return False
 
     # ------------------------------------------------------------------
-    # Path 1: Global mouse selection -> clipboard capture -> float button -> card
+    # Path 1: Zero-interference global selection -> float button -> on-click capture -> card
     # ------------------------------------------------------------------
-    def _on_global_mouse_pressed(self, _raw_x: int, _raw_y: int) -> None:
+    @staticmethod
+    def _is_window_chrome_drag(
+        press_pos: tuple[int, int],
+        rect: tuple[int, int, int, int],
+    ) -> bool:
+        """Ignore drags starting on a window's titlebar, thin borders, or rightmost scrollbar."""
+        left, top, right, bottom = rect
+        if right <= left or bottom <= top:
+            return False
+        px, py = press_pos
+        if not (left <= px <= right and top <= py <= bottom):
+            return False
+        if (py - top) <= 34:
+            return True  # Window titlebar / tab bar drag
+        if (right - px) <= 22 or (px - left) <= 8 or (bottom - py) <= 12:
+            return True  # Right vertical scrollbar or window resize border
+        return False
+
+    def _on_global_mouse_pressed(self, raw_x: int, raw_y: int) -> None:
         cursor_pos = QCursor.pos()
         self._drag_started_inside_app = self._is_point_in_own_window(cursor_pos)
-        # Check screenshot tools (e.g. Win+Shift+S ScreenClippingHost.exe) AT mouse press
-        # because the snipping overlay closes immediately on mouse release!
+        self._drag_started_modifier = is_modifier_key_pressed()
+        self._drag_started_raw_pos = (raw_x, raw_y)
+        self._drag_started_hwnd, self._drag_started_rect = get_foreground_window_rect()
+        # Check screenshot tools / terminals / IDEs AT mouse press (snipping overlays close on release)
         self._drag_started_in_excluded_app = (
             False if self._drag_started_inside_app else is_excluded_foreground_window()
         )
@@ -251,20 +277,45 @@ class AppController(QObject):
             self._close_result_card()
 
     def _on_selection_drag_released(self, _raw_x: int, _raw_y: int) -> None:
+        """Show the non-focus-stealing capsule WITHOUT sending Ctrl+C or touching the clipboard!"""
         cursor_pos = QCursor.pos()
+        started_inside = self._drag_started_inside_app
+        started_excluded = self._drag_started_in_excluded_app
+        started_modifier = self._drag_started_modifier
+        started_hwnd = self._drag_started_hwnd
+        started_rect = self._drag_started_rect
+        started_pos = self._drag_started_raw_pos
+
+        self._drag_started_inside_app = False
+        self._drag_started_in_excluded_app = False
+        self._drag_started_modifier = False
+
         if (
-            self._drag_started_inside_app
-            or self._drag_started_in_excluded_app
+            started_inside
+            or started_excluded
+            or started_modifier
+            or is_modifier_key_pressed()
             or self._is_point_in_own_window(cursor_pos)
             or is_excluded_foreground_window()
         ):
-            self._drag_started_inside_app = False
-            self._drag_started_in_excluded_app = False
             return
 
+        # Skip if the foreground window moved or resized during the drag (titlebar/border drag)
+        now_hwnd, now_rect = get_foreground_window_rect()
+        if started_hwnd and now_hwnd == started_hwnd and started_rect != (0, 0, 0, 0) and now_rect != started_rect:
+            return
+        if self._is_window_chrome_drag(started_pos, now_rect if now_rect != (0, 0, 0, 0) else started_rect):
+            return
+
+        # Zero keyboard/clipboard side effects on drag release: user's native Ctrl+C & selection stay 100% intact!
+        self._pending_anchor = cursor_pos
+        self.float_button.show_near_cursor(cursor_pos)
+
+    def _on_float_button_clicked(self, direction: str = "auto") -> None:
+        """Only NOW (on explicit click of '译') send Ctrl+C to the still-focused external window."""
         self._capture_seq += 1
         req_id = self._capture_seq
-        self._pending_anchor = cursor_pos
+        self._pending_direction = direction
 
         worker = SelectionCaptureWorker(req_id, self.clipboard_extractor, self)
         worker.text_captured.connect(self._on_selection_captured)
@@ -274,18 +325,13 @@ class AppController(QObject):
     def _on_selection_captured(self, req_id: int, text: str) -> None:
         if req_id != self._capture_seq:
             return
-        if not text:
+        cleaned = text.strip()
+        if not cleaned:
             return
 
-        self._pending_text = text
-        self.float_button.show_near_cursor(self._pending_anchor)
+        self._open_card_and_translate(cleaned, self._pending_direction, self._pending_anchor)
 
-    def _on_float_button_clicked(self, direction: str = "auto") -> None:
-        text = self._pending_text.strip()
-        if not text:
-            return
-
-        anchor = self._pending_anchor
+    def _open_card_and_translate(self, text: str, direction: str, anchor: QPoint) -> None:
         self._close_lookup_popup()
         self._close_result_card()
 

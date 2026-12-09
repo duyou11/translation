@@ -72,9 +72,6 @@ EXCLUDED_PROCESS_NAMES = {
     "tabby.exe",
     "hyper.exe",
     "terminus.exe",
-    # VS Code (integrated terminal shares the same Electron HWND/process as the editor)
-    "code.exe",
-    "code - insiders.exe",
 }
 
 # Prefix fallback for versioned WSL / Linux distro executables (e.g., ubuntu2604.exe, opensuse-*.exe)
@@ -138,6 +135,12 @@ if sys.platform == "win32":
 
     _user32.GetForegroundWindow.argtypes = []
     _user32.GetForegroundWindow.restype = wintypes.HWND
+
+    _user32.GetWindowRect.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.RECT)]
+    _user32.GetWindowRect.restype = wintypes.BOOL
+
+    _user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+    _user32.GetAsyncKeyState.restype = ctypes.c_short
 
     _user32.GetCursorPos.argtypes = [ctypes.POINTER(wintypes.POINT)]
     _user32.GetCursorPos.restype = wintypes.BOOL
@@ -258,8 +261,38 @@ def get_foreground_window_info() -> tuple[str, str]:
         return "", ""
 
 
-def is_excluded_foreground_window() -> bool:
-    """Return True if either the foreground window or the window under the cursor is excluded."""
+def get_foreground_window_rect() -> tuple[int, tuple[int, int, int, int]]:
+    """Return (hwnd, (left, top, right, bottom)) of the active foreground window in physical pixels."""
+    if sys.platform != "win32":
+        return 0, (0, 0, 0, 0)
+    try:
+        hwnd = _user32.GetForegroundWindow()
+        if not hwnd:
+            return 0, (0, 0, 0, 0)
+        rect = wintypes.RECT()
+        if _user32.GetWindowRect(hwnd, ctypes.byref(rect)):
+            return int(hwnd), (int(rect.left), int(rect.top), int(rect.right), int(rect.bottom))
+        return int(hwnd), (0, 0, 0, 0)
+    except Exception:
+        return 0, (0, 0, 0, 0)
+
+
+def is_modifier_key_pressed() -> bool:
+    """Return True if Ctrl, Alt, or Win key is physically held down right now."""
+    if sys.platform != "win32":
+        return False
+    try:
+        # VK_CONTROL=0x11, VK_MENU(Alt)=0x12, VK_LWIN=0x5B, VK_RWIN=0x5C
+        for vk in (0x11, 0x12, 0x5B, 0x5C):
+            if _user32.GetAsyncKeyState(vk) & 0x8000:
+                return True
+        return False
+    except Exception:
+        return False
+
+
+def is_excluded_foreground_window(check_cursor: bool = True) -> bool:
+    """Return True if the foreground window (or optionally the window under cursor) is excluded."""
     if sys.platform != "win32":
         return False
 
@@ -267,19 +300,20 @@ def is_excluded_foreground_window() -> bool:
     if _is_excluded_window_info(proc_name, cls_name):
         return True
 
-    # Also check the top-level window directly under the physical cursor (handles drags starting on unfocused terminals)
-    try:
-        pt = wintypes.POINT()
-        if _user32.GetCursorPos(ctypes.byref(pt)):
-            hit_hwnd = _user32.WindowFromPoint(pt)
-            if hit_hwnd:
-                root_hwnd = _user32.GetAncestor(hit_hwnd, 2) or hit_hwnd  # GA_ROOT = 2
-                for h in (hit_hwnd, root_hwnd):
-                    p_name, c_name = _get_window_info(h)
-                    if _is_excluded_window_info(p_name, c_name):
-                        return True
-    except Exception:
-        pass
+    if check_cursor:
+        # Also check the top-level window directly under the physical cursor (drags starting on unfocused terminals)
+        try:
+            pt = wintypes.POINT()
+            if _user32.GetCursorPos(ctypes.byref(pt)):
+                hit_hwnd = _user32.WindowFromPoint(pt)
+                if hit_hwnd:
+                    root_hwnd = _user32.GetAncestor(hit_hwnd, 2) or hit_hwnd  # GA_ROOT = 2
+                    for h in (hit_hwnd, root_hwnd):
+                        p_name, c_name = _get_window_info(h)
+                        if _is_excluded_window_info(p_name, c_name):
+                            return True
+        except Exception:
+            pass
 
     return False
 
@@ -448,19 +482,22 @@ class ClipboardExtractor:
             self._kb_controller.release(modifier)
 
     def _capture_selection_windows(self) -> str:
-        """Non-destructive Windows capture: never clears clipboard beforehand; preserves images/files."""
+        """Non-destructive Windows capture triggered ONLY when the user clicks the translate capsule."""
         time.sleep(self._settle_delay)
 
-        # Skip screenshot overlays, snipping tools, desktop & taskbar
-        if is_excluded_foreground_window():
+        # Only check the foreground window (cursor is currently over our non-activating float button)
+        if is_excluded_foreground_window(check_cursor=False):
+            return ""
+
+        # Never fight the user's physical Ctrl/Alt/Win keys
+        if is_modifier_key_pressed():
             return ""
 
         # Read-only multi-format snapshot (text + CF_DIB/CF_DIBV5/PNG images + CF_HDROP files)
         snapshot = snapshot_win32_clipboard()
         seq_before = _user32.GetClipboardSequenceNumber()
 
-        # Do NOT call pyperclip.copy("") here: if Ctrl+C copies nothing (e.g. scrollbar/screenshot drag),
-        # the clipboard remains 100% untouched!
+        # Do NOT call pyperclip.copy("") here: if Ctrl+C copies nothing, clipboard stays untouched!
         self._send_copy_shortcut()
         time.sleep(self._copy_wait)
 
@@ -469,8 +506,7 @@ class ClipboardExtractor:
             # Foreground app did not respond to Ctrl+C -> nothing selected, leave clipboard untouched
             return ""
 
-        # If another app (such as a screenshot tool) placed an image/non-text item on the clipboard
-        # during the wait window, NEVER overwrite it!
+        # If another app placed an image/non-text item on the clipboard, NEVER overwrite it!
         if not _user32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
             return ""
 
@@ -482,7 +518,12 @@ class ClipboardExtractor:
         except Exception:
             captured_text = ""
         finally:
-            if snapshot is not None:
+            # Only restore snapshot if the user did not concurrently copy something else
+            if (
+                snapshot is not None
+                and not is_modifier_key_pressed()
+                and _user32.GetClipboardSequenceNumber() == seq_after
+            ):
                 restore_win32_clipboard(snapshot)
 
         return captured_text

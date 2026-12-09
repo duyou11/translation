@@ -175,7 +175,7 @@ class FloatTranslateButton(QWidget):
 
         self._auto_hide_timer = QTimer(self)
         self._auto_hide_timer.setSingleShot(True)
-        self._auto_hide_timer.setInterval(7000)
+        self._auto_hide_timer.setInterval(4500)
         self._auto_hide_timer.timeout.connect(self.dismiss)
 
     @property

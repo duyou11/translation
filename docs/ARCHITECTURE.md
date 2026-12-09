@@ -55,7 +55,7 @@ flowchart TB
     subgraph OS["OS 系统监听层 (独立后台线程)"]
         Mouse["GlobalMouseMonitor (pynput 鼠标监听)"]
         Hotkey["GlobalHotkeyManager (keyboard 全局快捷键)"]
-        Win32["Win32 守卫 (截图/终端/WSL/VS Code 双重排除 & 无损剪贴板快照)"]
+        Win32["Win32 守卫 (截图/独立终端/WSL 排除 & 点击时按需无损剪贴板快照)"]
     end
 
     subgraph UI["Qt 主线程 (GUI 事件循环)"]

@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import sys
+from ctypes import wintypes
+
 from PySide6.QtCore import QPoint, QSize, Qt, QTimer, Signal
 from PySide6.QtWidgets import QHBoxLayout, QPushButton, QVBoxLayout, QWidget
 
@@ -185,6 +188,17 @@ class FloatTranslateButton(QWidget):
     def showEvent(self, event) -> None:
         super().showEvent(event)
         apply_win32_no_activate(self)
+
+    def nativeEvent(self, eventType, message):  # noqa: N802
+        """Return MA_NOACTIVATE on WM_MOUSEACTIVATE so clicking never steals focus from WebView2/modals."""
+        if sys.platform == "win32" and eventType in (b"windows_generic_MSG", "windows_generic_MSG"):
+            try:
+                msg = wintypes.MSG.from_address(int(message))
+                if msg.message == 0x0021:  # WM_MOUSEACTIVATE
+                    return True, 3  # MA_NOACTIVATE
+            except Exception:
+                pass
+        return super().nativeEvent(eventType, message)
 
     def enterEvent(self, event) -> None:
         self._auto_hide_timer.stop()

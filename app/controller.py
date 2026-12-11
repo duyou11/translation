@@ -319,6 +319,7 @@ class AppController(QObject):
 
         worker = SelectionCaptureWorker(req_id, self.clipboard_extractor, self)
         worker.text_captured.connect(self._on_selection_captured)
+        worker.capture_blocked.connect(self._on_selection_capture_blocked)
         self._track_thread(worker)
         worker.start()
 
@@ -330,6 +331,19 @@ class AppController(QObject):
             return
 
         self._open_card_and_translate(cleaned, self._pending_direction, self._pending_anchor)
+
+    def _on_selection_capture_blocked(self, req_id: int, message: str) -> None:
+        if req_id != self._capture_seq:
+            return
+        self._close_lookup_popup()
+        self._close_result_card()
+
+        card = FloatingResultCard("管理员权限窗口取词受限")
+        card.closed.connect(self._on_result_card_closed)
+        card.open_settings_requested.connect(self.open_settings)
+        self._result_card = card
+        card.show_near_point(self._pending_anchor)
+        card.show_error(message)
 
     def _open_card_and_translate(self, text: str, direction: str, anchor: QPoint) -> None:
         self._close_lookup_popup()

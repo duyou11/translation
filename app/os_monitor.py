@@ -132,6 +132,8 @@ _MAX_FORMAT_BACKUP_BYTES = 32 * 1024 * 1024  # 32 MB per format safety cap
 if sys.platform == "win32":
     _user32 = ctypes.windll.user32
     _kernel32 = ctypes.windll.kernel32
+    _advapi32 = ctypes.windll.advapi32
+    _shell32 = ctypes.windll.shell32
 
     _user32.GetForegroundWindow.argtypes = []
     _user32.GetForegroundWindow.restype = wintypes.HWND
@@ -212,6 +214,80 @@ if sys.platform == "win32":
 
     _kernel32.GlobalFree.argtypes = [wintypes.HGLOBAL]
     _kernel32.GlobalFree.restype = wintypes.HGLOBAL
+
+    _advapi32.OpenProcessToken.argtypes = [
+        wintypes.HANDLE,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.HANDLE),
+    ]
+    _advapi32.OpenProcessToken.restype = wintypes.BOOL
+
+    _advapi32.GetTokenInformation.argtypes = [
+        wintypes.HANDLE,
+        ctypes.c_int,
+        ctypes.c_void_p,
+        wintypes.DWORD,
+        ctypes.POINTER(wintypes.DWORD),
+    ]
+    _advapi32.GetTokenInformation.restype = wintypes.BOOL
+
+
+def is_current_process_elevated() -> bool:
+    """Return True if our own process is running with Windows Administrator privileges."""
+    if sys.platform != "win32":
+        return False
+    try:
+        return bool(_shell32.IsUserAnAdmin())
+    except Exception:
+        return False
+
+
+def is_foreground_uipi_blocked() -> tuple[bool, str]:
+    """Detect whether the foreground window is Administrator-elevated while our app is non-elevated.
+
+    Windows UIPI silently drops SendInput(Ctrl+C) from a normal process to an elevated window
+    (such as VPN/TUN apps like Easytier GUI, Task Manager, or Admin consoles).
+    """
+    if sys.platform != "win32" or is_current_process_elevated():
+        return False, ""
+    try:
+        hwnd = _user32.GetForegroundWindow()
+        if not hwnd:
+            return False, ""
+        proc_name, _ = _get_window_info(hwnd)
+
+        pid = wintypes.DWORD(0)
+        _user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        if not pid.value:
+            return False, ""
+
+        # Trying PROCESS_QUERY_INFORMATION (0x0400) or OpenProcessToken(TOKEN_QUERY=0x0008)
+        # on an elevated process from a non-elevated process fails with ERROR_ACCESS_DENIED (5).
+        handle = _kernel32.OpenProcess(_PROCESS_QUERY_LIMITED_INFORMATION, False, pid.value)
+        if not handle:
+            if ctypes.get_last_error() == 5:
+                return True, proc_name
+            return False, ""
+        try:
+            token = wintypes.HANDLE()
+            if not _advapi32.OpenProcessToken(handle, 0x0008, ctypes.byref(token)):
+                return True, proc_name
+            try:
+                elevation = wintypes.DWORD(0)
+                ret_len = wintypes.DWORD(0)
+                # TokenElevation = 20
+                if _advapi32.GetTokenInformation(
+                    token, 20, ctypes.byref(elevation), ctypes.sizeof(elevation), ctypes.byref(ret_len)
+                ):
+                    if elevation.value != 0:
+                        return True, proc_name
+            finally:
+                _kernel32.CloseHandle(token)
+        finally:
+            _kernel32.CloseHandle(handle)
+        return False, ""
+    except Exception:
+        return False, ""
 
 
 def _get_window_info(hwnd: int) -> tuple[str, str]:
@@ -481,17 +557,20 @@ class ClipboardExtractor:
         finally:
             self._kb_controller.release(modifier)
 
-    def _capture_selection_windows(self) -> str:
-        """Non-destructive Windows capture triggered ONLY when the user clicks the translate capsule."""
+    def _capture_selection_windows(self) -> tuple[str, str]:
+        """Non-destructive Windows capture triggered ONLY when the user clicks the translate capsule.
+
+        Returns (captured_text, block_reason_message).
+        """
         time.sleep(self._settle_delay)
 
         # Only check the foreground window (cursor is currently over our non-activating float button)
         if is_excluded_foreground_window(check_cursor=False):
-            return ""
+            return "", ""
 
         # Never fight the user's physical Ctrl/Alt/Win keys
         if is_modifier_key_pressed():
-            return ""
+            return "", ""
 
         # Read-only multi-format snapshot (text + CF_DIB/CF_DIBV5/PNG images + CF_HDROP files)
         snapshot = snapshot_win32_clipboard()
@@ -499,16 +578,34 @@ class ClipboardExtractor:
 
         # Do NOT call pyperclip.copy("") here: if Ctrl+C copies nothing, clipboard stays untouched!
         self._send_copy_shortcut()
-        time.sleep(self._copy_wait)
 
-        seq_after = _user32.GetClipboardSequenceNumber()
+        # Adaptive polling (every 15ms up to 260ms): fast apps finish in ~20ms, WebView2/Electron modals up to 260ms
+        max_wait = max(self._copy_wait, 0.26)
+        deadline = time.monotonic() + max_wait
+        seq_after = seq_before
+        while time.monotonic() < deadline:
+            time.sleep(0.015)
+            seq_after = _user32.GetClipboardSequenceNumber()
+            if seq_after != seq_before:
+                break
+
         if seq_after == seq_before:
-            # Foreground app did not respond to Ctrl+C -> nothing selected, leave clipboard untouched
-            return ""
+            # Check whether Windows UIPI blocked Ctrl+C because the target window runs as Administrator
+            blocked, proc_name = is_foreground_uipi_blocked()
+            if blocked:
+                app_label = proc_name or "当前目标窗口"
+                return "", (
+                    f"无法向管理员权限窗口（{app_label}）自动取词。\n\n"
+                    "原因：受 Windows 安全隔离（UIPI）限制，普通权限程序无法向管理员权限窗口发送 Ctrl+C。\n"
+                    "解决方法：\n"
+                    "1. 在该窗口内手动按 Ctrl+C 复制，再按 Alt+Space 粘贴翻译；\n"
+                    "2. 或右键「地道美语翻译.lnk」→「以管理员身份运行」即可直接划词翻译。"
+                )
+            return "", ""
 
         # If another app placed an image/non-text item on the clipboard, NEVER overwrite it!
         if not _user32.IsClipboardFormatAvailable(_CF_UNICODETEXT):
-            return ""
+            return "", ""
 
         captured_text = ""
         try:
@@ -526,10 +623,10 @@ class ClipboardExtractor:
             ):
                 restore_win32_clipboard(snapshot)
 
-        return captured_text
+        return captured_text, ""
 
-    def capture_selection(self) -> str:
-        """Backup clipboard -> send Ctrl+C/Cmd+C -> wait 80ms -> read -> restore clipboard."""
+    def capture_selection_with_reason(self) -> tuple[str, str]:
+        """Backup clipboard -> send Ctrl+C/Cmd+C -> poll -> read -> restore clipboard."""
         with self._lock:
             if sys.platform == "win32":
                 return self._capture_selection_windows()
@@ -566,13 +663,18 @@ class ClipboardExtractor:
                     except Exception:
                         pass
 
-            return captured_text
+            return captured_text, ""
+
+    def capture_selection(self) -> str:
+        text, _ = self.capture_selection_with_reason()
+        return text
 
 
 class SelectionCaptureWorker(QThread):
     """Runs clipboard text extraction off the UI and OS hook threads."""
 
     text_captured = Signal(int, str)
+    capture_blocked = Signal(int, str)
 
     def __init__(self, request_id: int, extractor: ClipboardExtractor, parent=None) -> None:
         super().__init__(parent)
@@ -580,8 +682,11 @@ class SelectionCaptureWorker(QThread):
         self._extractor = extractor
 
     def run(self) -> None:
-        text = self._extractor.capture_selection()
-        self.text_captured.emit(self._request_id, text)
+        text, reason = self._extractor.capture_selection_with_reason()
+        if reason:
+            self.capture_blocked.emit(self._request_id, reason)
+        else:
+            self.text_captured.emit(self._request_id, text)
 
 
 class GlobalHotkeyManager(QObject):

@@ -202,3 +202,44 @@ def create_stop_icon(size: int = 14, color: str = "#DC2626") -> QIcon:
 
     painter.end()
     return QIcon(pixmap)
+
+
+def create_chat_icon(size: int = 16, color: str = "#1D4ED8") -> QIcon:
+    """Crisp speech-bubble icon for the pure-English AI chat window."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    c = QColor(color)
+    pen = QPen(c, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    bubble = QPainterPath()
+    r = size * 0.18
+    left = size * 0.14
+    top = size * 0.16
+    right = size * 0.86
+    bottom = size * 0.72
+    bubble.addRoundedRect(QRectF(left, top, right - left, bottom - top), r, r)
+    painter.drawPath(bubble)
+
+    # Small speech tail on bottom-left
+    tail = QPainterPath()
+    tail.moveTo(size * 0.28, bottom)
+    tail.lineTo(size * 0.20, size * 0.87)
+    tail.lineTo(size * 0.42, bottom)
+    painter.drawPath(tail)
+
+    # Three subtle chat dots inside the bubble
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(c)
+    dot_r = max(1.0, size * 0.065)
+    cy = (top + bottom) / 2.0
+    for fx in (0.34, 0.50, 0.66):
+        painter.drawEllipse(QPointF(size * fx, cy), dot_r, dot_r)
+
+    painter.end()
+    return QIcon(pixmap)

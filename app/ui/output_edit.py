@@ -139,8 +139,18 @@ class SelectableOutputEdit(QTextEdit):
         self._offline_lookup_enabled = True
         self._applying_spans = False
         self._has_applied_formatting = False
+        self._span_block_bg: QColor | None = QColor("#F3F7FD")
 
         self.selectionChanged.connect(self._on_selection_changed)
+
+    def set_span_block_background(self, color: QColor | str | None) -> None:
+        """Override or disable (None) the paragraph tint applied alongside word/phrase underlines."""
+        if color is None:
+            self._span_block_bg = None
+        elif isinstance(color, QColor):
+            self._span_block_bg = color
+        else:
+            self._span_block_bg = QColor(color)
 
     def set_ai_analysis_enabled(self, enabled: bool) -> None:
         self._ai_analysis_enabled = bool(enabled)
@@ -210,11 +220,14 @@ class SelectableOutputEdit(QTextEdit):
         prev_blocked = self.blockSignals(True)
         self._applying_spans = True
         try:
-            # Subtle unified sentence background tint (each paragraph gets soft light slate-blue tint)
+            # Subtle unified sentence background tint (transparent when disabled for colored chat bubbles)
             block_cursor = QTextCursor(doc)
             block_cursor.select(QTextCursor.SelectionType.Document)
             block_fmt = QTextBlockFormat()
-            block_fmt.setBackground(QColor("#F3F7FD"))
+            if self._span_block_bg is not None:
+                block_fmt.setBackground(self._span_block_bg)
+            else:
+                block_fmt.setBackground(Qt.BrushStyle.NoBrush)
             block_fmt.setLineHeight(138, QTextBlockFormat.LineHeightTypes.ProportionalHeight.value)
             block_cursor.mergeBlockFormat(block_fmt)
 

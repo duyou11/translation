@@ -20,12 +20,14 @@ from app.os_monitor import (
 )
 from app.translator import (
     AnalysisWorker,
+    ChatWorker,
     OfflineLookupWorker,
     PhraseSegmentationWorker,
     TranslationWorker,
     is_primarily_english,
 )
 from app.tts_engine import TTSPlayer
+from app.ui.chat_window import EnglishChatWindow
 from app.ui.float_button import FloatTranslateButton
 from app.ui.icons import create_app_icon
 from app.ui.lookup_popup import OfflineLookupPopup
@@ -50,6 +52,7 @@ class AppController(QObject):
         self._result_card: Optional[FloatingResultCard] = None
         self._lookup_popup: Optional[OfflineLookupPopup] = None
         self._settings_dialog: Optional[SettingsDialog] = None
+        self._chat_window: Optional[EnglishChatWindow] = None
 
         # OS monitors (settle_delay=0.02s since capture now runs ONLY on explicit click of the float button)
         self.clipboard_extractor = ClipboardExtractor(settle_delay=0.02, copy_wait=0.09)
@@ -79,6 +82,11 @@ class AppController(QObject):
         self._card_analysis_worker: Optional[AnalysisWorker] = None
         self._card_seg_worker: Optional[PhraseSegmentationWorker] = None
         self._lookup_worker: Optional[OfflineLookupWorker] = None
+        self._chat_worker: Optional[ChatWorker] = None
+        self._chat_analysis_worker: Optional[AnalysisWorker] = None
+        self._chat_draft_worker: Optional[TranslationWorker] = None
+        self._chat_bubble_trans_workers: dict[int, TranslationWorker] = {}
+        self._chat_seg_workers: dict[int, PhraseSegmentationWorker] = {}
         self._retired_threads: set[QThread] = set()
 
         # Offline Kokoro-82M TTS playback manager
@@ -179,6 +187,7 @@ class AppController(QObject):
         self.main_panel.analysis_speak_requested.connect(lambda txt: self._toggle_tts("panel_analysis", txt))
         self.main_panel.idiom_speak_requested.connect(lambda txt: self._speak_tts_once("idiom", txt))
         self.main_panel.settings_requested.connect(self.open_settings)
+        self.main_panel.chat_requested.connect(self.open_chat_window)
 
         self.tts_player.playback_loading.connect(lambda oid: self._sync_tts_state(oid, "loading"))
         self.tts_player.playback_started.connect(lambda oid: self._sync_tts_state(oid, "playing"))
@@ -195,6 +204,8 @@ class AppController(QObject):
     def _on_tray_mode_selected(self, mode: str) -> None:
         cfg = self.config_manager.update(translation_mode=mode)
         self.main_panel.set_hotkey_hint(cfg.hotkey, cfg.selection_enabled, cfg.translation_mode)
+        if self._chat_window is not None:
+            self._chat_window.sync_configured_model(cfg.translation_mode, cfg.model, cfg.ollama_model)
 
     def _on_selection_toggled(self, checked: bool) -> None:
         self.mouse_monitor.set_enabled(checked)
@@ -210,6 +221,7 @@ class AppController(QObject):
             self._result_card,
             self._lookup_popup,
             self._settings_dialog,
+            self._chat_window,
             self._app.activePopupWidget(),
         ]
         for win in own_windows:
@@ -792,11 +804,21 @@ class AppController(QObject):
             self.main_panel.set_speaking_state(state)
         elif owner_id == "panel_analysis":
             self.main_panel.set_analysis_speaking_state(state)
+        elif owner_id == "chat_analysis" and self._chat_window is not None:
+            self._chat_window.set_analysis_speaking_state(state)
+        elif owner_id.startswith("chat_bubble_") and self._chat_window is not None:
+            try:
+                bid = int(owner_id.removeprefix("chat_bubble_"))
+                self._chat_window.set_bubble_speaking_state(bid, state)
+            except ValueError:
+                pass
 
     def _on_tts_error(self, owner_id: str, message: str) -> None:
         self._sync_tts_state(owner_id, "idle")
         if owner_id in ("panel", "panel_analysis", "idiom"):
             self.main_panel.show_tts_status(f"语音朗读失败：{message.splitlines()[0]}")
+        elif (owner_id == "chat_analysis" or owner_id.startswith("chat_bubble_")) and self._chat_window is not None:
+            self._chat_window.show_status_message(f"语音朗读失败：{message.splitlines()[0]}")
         else:
             self.tray_icon.showMessage(
                 "语音朗读提示",
@@ -862,6 +884,323 @@ class AppController(QObject):
             new_config.selection_enabled,
             new_config.translation_mode,
         )
+        if self._chat_window is not None:
+            self._chat_window.sync_configured_model(
+                new_config.translation_mode,
+                new_config.model,
+                new_config.ollama_model,
+            )
+
+    # ------------------------------------------------------------------
+    # Path 4: Independent Pure-English AI Chat Window
+    # ------------------------------------------------------------------
+    def open_chat_window(self) -> None:
+        cfg = self.config_manager.config
+        if self._chat_window is None:
+            win = EnglishChatWindow()
+            win.topic_start_requested.connect(self._on_chat_topic_start)
+            win.message_send_requested.connect(self._on_chat_message_send)
+            win.stop_generation_requested.connect(self._stop_chat_generation)
+            win.bubble_translate_requested.connect(self._start_chat_bubble_translation)
+            win.draft_translate_requested.connect(self._start_chat_draft_translation)
+            win.analysis_requested.connect(self._start_chat_analysis)
+            win.analysis_cancelled.connect(self._cancel_chat_analysis_worker)
+            win.offline_lookup_requested.connect(self._start_offline_lookup)
+            win.bubble_speak_requested.connect(
+                lambda bid, txt: self._toggle_tts(f"chat_bubble_{bid}", txt)
+            )
+            win.analysis_speak_requested.connect(lambda txt: self._toggle_tts("chat_analysis", txt))
+            win.idiom_speak_requested.connect(lambda txt: self._speak_tts_once("idiom", txt))
+            self._chat_window = win
+
+        self._chat_window.sync_configured_model(cfg.translation_mode, cfg.model, cfg.ollama_model)
+        self._chat_window.show_and_focus()
+
+    def _on_chat_topic_start(self) -> None:
+        self._start_chat_turn([], initiate_topic=True)
+
+    def _on_chat_message_send(self, history: list) -> None:
+        if self._chat_window is not None and history:
+            user_bid = self._chat_window.last_user_bubble_id()
+            last_text = str(history[-1].get("content", ""))
+            if user_bid is not None and last_text and is_primarily_english(last_text):
+                self._start_chat_bubble_segmentation(
+                    user_bid, last_text, self._chat_window.effective_mode
+                )
+        self._start_chat_turn(history, initiate_topic=False)
+
+    def _start_chat_turn(self, history: list, initiate_topic: bool = False) -> None:
+        if self._chat_window is None:
+            return
+        self._cancel_chat_worker()
+        self._chat_window.begin_assistant_reply()
+
+        worker = ChatWorker(
+            history=history,
+            config=self.config_manager.config,
+            initiate_topic=initiate_topic,
+            parent=self,
+        )
+        self._chat_worker = worker
+        worker.mode_resolved.connect(
+            lambda mode, fb, label, w=worker: self._on_chat_mode_resolved(w, mode, fb, label)
+        )
+        worker.token_received.connect(lambda tok, w=worker: self._on_chat_token(w, tok))
+        worker.reply_corrected.connect(lambda fixed, w=worker: self._on_chat_corrected(w, fixed))
+        worker.finished_reply.connect(
+            lambda full, mode, w=worker: self._on_chat_finished(w, full, mode)
+        )
+        worker.error_occurred.connect(lambda err, w=worker: self._on_chat_error(w, err))
+        self._track_thread(worker)
+        worker.start()
+
+    def _stop_chat_generation(self) -> None:
+        self._cancel_chat_worker()
+        if self._chat_window is not None:
+            bid = self._chat_window.handle_generation_stopped()
+            if bid is not None:
+                bubble = self._chat_window._bubbles.get(bid)
+                if bubble is not None and is_primarily_english(bubble.english_text()):
+                    self._start_chat_bubble_segmentation(
+                        bid, bubble.english_text(), self._chat_window.effective_mode
+                    )
+
+    def _on_chat_mode_resolved(
+        self, worker: ChatWorker, effective_mode: str, is_fallback: bool, label: str
+    ) -> None:
+        if worker is self._chat_worker and self._chat_window is not None:
+            self._chat_window.apply_effective_mode(effective_mode, is_fallback, label)
+
+    def _on_chat_token(self, worker: ChatWorker, token: str) -> None:
+        if worker is self._chat_worker and self._chat_window is not None:
+            self._chat_window.append_assistant_token(token)
+
+    def _on_chat_corrected(self, worker: ChatWorker, fixed_text: str) -> None:
+        if worker is self._chat_worker and self._chat_window is not None:
+            self._chat_window.replace_assistant_text(fixed_text)
+
+    def _on_chat_finished(self, worker: ChatWorker, full_text: str, effective_mode: str) -> None:
+        if worker is self._chat_worker and self._chat_window is not None:
+            bid = self._chat_window.finish_assistant_reply(full_text, effective_mode)
+            self._chat_worker = None
+            if bid is not None:
+                bubble = self._chat_window._bubbles.get(bid)
+                en_text = bubble.english_text() if bubble is not None else full_text
+                if en_text and is_primarily_english(en_text):
+                    self._start_chat_bubble_segmentation(bid, en_text, effective_mode)
+
+    def _on_chat_error(self, worker: ChatWorker, message: str) -> None:
+        if worker is self._chat_worker and self._chat_window is not None:
+            self._chat_window.show_assistant_error(message)
+            self._chat_worker = None
+
+    def _start_chat_bubble_segmentation(
+        self, bubble_id: int, english_text: str, effective_mode: str
+    ) -> None:
+        prev = self._chat_seg_workers.pop(bubble_id, None)
+        if prev is not None:
+            prev.cancel()
+
+        seg_worker = PhraseSegmentationWorker(
+            translated_text=english_text,
+            effective_mode=effective_mode,
+            config=self.config_manager.config,
+            parent=self,
+        )
+        self._chat_seg_workers[bubble_id] = seg_worker
+        seg_worker.spans_ready.connect(
+            lambda spans, w=seg_worker, bid=bubble_id: self._on_chat_spans_ready(w, bid, spans)
+        )
+        self._track_thread(seg_worker)
+        seg_worker.start()
+
+    def _on_chat_spans_ready(
+        self, worker: PhraseSegmentationWorker, bubble_id: int, spans: list
+    ) -> None:
+        if self._chat_seg_workers.get(bubble_id) is worker:
+            self._chat_seg_workers.pop(bubble_id, None)
+            if self._chat_window is not None:
+                self._chat_window.apply_bubble_phrase_spans(bubble_id, spans)
+
+    def _start_chat_bubble_translation(self, bubble_id: int, english_text: str) -> None:
+        if self._chat_window is None:
+            return
+        prev = self._chat_bubble_trans_workers.pop(bubble_id, None)
+        if prev is not None:
+            prev.cancel()
+
+        worker = TranslationWorker(
+            english_text,
+            self.config_manager.config,
+            stream=True,
+            force_direction="en_to_zh",
+            parent=self,
+        )
+        self._chat_bubble_trans_workers[bubble_id] = worker
+        worker.token_received.connect(
+            lambda tok, w=worker, bid=bubble_id: self._on_chat_bubble_trans_token(w, bid, tok)
+        )
+        worker.finished_translation.connect(
+            lambda full, _mode, w=worker, bid=bubble_id: self._on_chat_bubble_trans_finished(w, bid, full)
+        )
+        worker.error_occurred.connect(
+            lambda err, w=worker, bid=bubble_id: self._on_chat_bubble_trans_error(w, bid, err)
+        )
+        self._track_thread(worker)
+        worker.start()
+
+    def _on_chat_bubble_trans_token(
+        self, worker: TranslationWorker, bubble_id: int, token: str
+    ) -> None:
+        if self._chat_bubble_trans_workers.get(bubble_id) is worker and self._chat_window is not None:
+            self._chat_window.append_bubble_translation_token(bubble_id, token)
+
+    def _on_chat_bubble_trans_finished(
+        self, worker: TranslationWorker, bubble_id: int, full_text: str
+    ) -> None:
+        if self._chat_bubble_trans_workers.get(bubble_id) is worker:
+            self._chat_bubble_trans_workers.pop(bubble_id, None)
+            if self._chat_window is not None:
+                self._chat_window.finish_bubble_translation(bubble_id, full_text)
+
+    def _on_chat_bubble_trans_error(
+        self, worker: TranslationWorker, bubble_id: int, message: str
+    ) -> None:
+        if self._chat_bubble_trans_workers.get(bubble_id) is worker:
+            self._chat_bubble_trans_workers.pop(bubble_id, None)
+            if self._chat_window is not None:
+                self._chat_window.show_bubble_translation_error(bubble_id, message)
+
+    def _start_chat_draft_translation(self, draft_text: str) -> None:
+        if self._chat_window is None:
+            return
+        if self._chat_draft_worker is not None:
+            self._chat_draft_worker.cancel()
+            self._chat_draft_worker = None
+
+        worker = TranslationWorker(
+            draft_text,
+            self.config_manager.config,
+            stream=False,
+            force_direction="zh_to_en",
+            parent=self,
+        )
+        self._chat_draft_worker = worker
+        worker.finished_translation.connect(
+            lambda full, _mode, w=worker: self._on_chat_draft_finished(w, full)
+        )
+        worker.error_occurred.connect(
+            lambda err, w=worker: self._on_chat_draft_error(w, err)
+        )
+        self._track_thread(worker)
+        worker.start()
+
+    def _on_chat_draft_finished(self, worker: TranslationWorker, full_text: str) -> None:
+        if worker is self._chat_draft_worker:
+            self._chat_draft_worker = None
+            if self._chat_window is not None:
+                self._chat_window.finish_draft_translation(full_text)
+
+    def _on_chat_draft_error(self, worker: TranslationWorker, message: str) -> None:
+        if worker is self._chat_draft_worker:
+            self._chat_draft_worker = None
+            if self._chat_window is not None:
+                self._chat_window.show_draft_translation_error(message)
+
+    def _start_chat_analysis(self, selected: str, full_english: str, zh_context: str) -> None:
+        if self._chat_window is None:
+            return
+        self._cancel_chat_analysis_worker()
+        self._chat_window.start_analysis_loading(selected)
+
+        worker = AnalysisWorker(
+            selected_text=selected,
+            full_translation=full_english,
+            source_text=zh_context,
+            config=self.config_manager.config,
+            effective_mode=self._chat_window.effective_mode,
+            parent=self,
+        )
+        self._chat_analysis_worker = worker
+        worker.syntax_ready.connect(
+            lambda eng, segs, w=worker: self._on_chat_syntax_ready(w, eng, segs)
+        )
+        worker.enrichment_ready.connect(
+            lambda complex_sents, idioms, notes, w=worker: self._on_chat_enrichment_ready(
+                w, complex_sents, idioms, notes
+            )
+        )
+        worker.enrichment_failed.connect(
+            lambda err, w=worker: self._on_chat_enrichment_failed(w, err)
+        )
+        worker.structured_analysis_ready.connect(
+            lambda eng, segs, idioms, notes, w=worker: self._on_chat_analysis_ready(
+                w, eng, segs, idioms, notes
+            )
+        )
+        worker.error_occurred.connect(
+            lambda err, w=worker: self._on_chat_analysis_error(w, err)
+        )
+        self._track_thread(worker)
+        worker.start()
+
+    def _on_chat_syntax_ready(self, worker: AnalysisWorker, english_text: str, segments: list) -> None:
+        if worker is self._chat_analysis_worker and self._chat_window is not None:
+            self._chat_window.show_analysis_syntax(english_text, segments)
+
+    def _on_chat_enrichment_ready(
+        self, worker: AnalysisWorker, complex_sentences: list, idioms: list, notes: list
+    ) -> None:
+        if worker is self._chat_analysis_worker and self._chat_window is not None:
+            self._chat_window.show_analysis_enrichment(complex_sentences, idioms, notes)
+            self._chat_analysis_worker = None
+
+    def _on_chat_enrichment_failed(self, worker: AnalysisWorker, error_msg: str) -> None:
+        if worker is self._chat_analysis_worker and self._chat_window is not None:
+            self._chat_window.show_analysis_enrichment([], [], [], error_note=error_msg)
+            self._chat_analysis_worker = None
+
+    def _on_chat_analysis_ready(
+        self, worker: AnalysisWorker, english_text: str, segments: list, idioms: list, notes: list
+    ) -> None:
+        if worker is self._chat_analysis_worker and self._chat_window is not None:
+            self._chat_window.show_analysis_result(english_text, segments, idioms, notes)
+            self._chat_analysis_worker = None
+
+    def _on_chat_analysis_error(self, worker: AnalysisWorker, message: str) -> None:
+        if worker is self._chat_analysis_worker and self._chat_window is not None:
+            self._chat_window.show_analysis_error(message)
+            self._chat_analysis_worker = None
+
+    def _cancel_chat_worker(self) -> None:
+        if self._chat_worker is not None:
+            self._chat_worker.cancel()
+            self._chat_worker = None
+
+    def _cancel_chat_analysis_worker(self) -> None:
+        if self._chat_analysis_worker is not None:
+            self._chat_analysis_worker.cancel()
+            self._chat_analysis_worker = None
+
+    def _shutdown_chat_window(self) -> None:
+        self._cancel_chat_worker()
+        self._cancel_chat_analysis_worker()
+        if self._chat_draft_worker is not None:
+            self._chat_draft_worker.cancel()
+            self._chat_draft_worker = None
+        for w in list(self._chat_bubble_trans_workers.values()):
+            w.cancel()
+        self._chat_bubble_trans_workers.clear()
+        for w in list(self._chat_seg_workers.values()):
+            w.cancel()
+        self._chat_seg_workers.clear()
+        if self._chat_window is not None:
+            win = self._chat_window
+            self._chat_window = None
+            try:
+                win.prepare_for_app_exit()
+            except RuntimeError:
+                pass
 
     # ------------------------------------------------------------------
     # Thread lifecycle & shutdown
@@ -881,6 +1220,7 @@ class AppController(QObject):
         self.float_button.dismiss()
         self._close_lookup_popup()
         self._close_result_card()
+        self._shutdown_chat_window()
 
         if self._panel_worker is not None:
             self._panel_worker.cancel()

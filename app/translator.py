@@ -132,6 +132,25 @@ OFFLINE_LOOKUP_SYSTEM_PROMPT = (
     "使用案例：给出 1 句地道日常美语例句，并紧跟括号附中文翻译"
 )
 
+ENGLISH_CHAT_SYSTEM_PROMPT = (
+    "You are an engaging, warm, and articulate native American English conversation partner.\n"
+    "Strict Rules:\n"
+    "1. ALWAYS respond in 100% pure, natural, idiomatic American English using ONLY English words, numbers, and standard English punctuation.\n"
+    "2. NEVER output ANY Chinese characters, Chinese translations, pinyin, or bilingual annotations, even if the user writes Chinese or asks in another language — gently keep the conversation moving in pure English.\n"
+    "3. Write like a real native speaker in everyday conversation: naturally weave in authentic idioms, phrasal verbs, and varied sentence structures without sounding textbook-stiff.\n"
+    "4. Keep replies focused and conversational (typically 2 to 5 sentences), and naturally end with a relevant follow-up question or thought to keep the dialogue flowing.\n"
+    "5. Do NOT use Markdown formatting such as **bold**, # headings, or bullet lists unless the user explicitly asks for a list; write clean plain-text paragraphs."
+)
+
+ENGLISH_CHAT_TOPIC_STARTER_PROMPT = (
+    "Pick one fresh, interesting, specific conversation topic right now "
+    "(for example: a quirky everyday habit, a fascinating tech or science trend, travel culture shock, "
+    "work-life balance, food & coffee culture, movies/music, psychology of decision-making, urban life, or weekend hobbies — "
+    "avoid generic 'how is the weather' small talk). "
+    "In 3 to 4 natural sentences of pure American English, introduce the topic with an intriguing fact, personal-style observation, or scenario, "
+    "and finish with an open-ended question to invite me into the conversation."
+)
+
 
 def _format_api_error(exc: Exception, is_ollama: bool = False) -> str:
     if is_ollama:
@@ -263,6 +282,97 @@ def _match_inline_case(en_word: str, prev_text: str) -> str:
     return cleaned
 
 
+def _repair_leaked_chinese_with_llm(
+    client: OpenAI,
+    model: str,
+    draft: str,
+    is_cancelled=None,
+) -> str:
+    """Eliminate accidental Chinese characters leaked into an English output using the active LLM."""
+    cancelled = is_cancelled or (lambda: False)
+    if cancelled() or not _CJK_RE.search(draft):
+        return draft
+
+    leaked_spans = _CJK_RE.findall(draft)
+    leaked_terms = ", ".join(dict.fromkeys(leaked_spans))
+    repaired = draft
+
+    # Pass 1: Full-sentence idiomatic American English proofreading pass by the active LLM
+    try:
+        resp = client.chat.completions.create(
+            model=model,
+            messages=[
+                {
+                    "role": "system",
+                    "content": (
+                        "You are an English copy-editor. Fix the English text inside <draft>...</draft> "
+                        "by replacing every untranslated Chinese word or phrase with natural, idiomatic American English. "
+                        "Output ONLY the final 100% pure English text with ZERO Chinese characters and NO commentary."
+                    ),
+                },
+                {
+                    "role": "user",
+                    "content": (
+                        f"Replace the leaked Chinese words ({leaked_terms}) with natural English "
+                        f"so the entire text is pure English:\n<draft>\n{draft}\n</draft>"
+                    ),
+                },
+            ],
+            temperature=0.0,
+            stream=False,
+        )
+        if cancelled():
+            return repaired
+        if resp.choices and resp.choices[0].message:
+            candidate = (resp.choices[0].message.content or "").strip()
+            candidate = re.sub(r"^<draft>\s*|\s*</draft>$", "", candidate).strip()
+            if candidate and len(_CJK_RE.findall(candidate)) < len(leaked_spans):
+                repaired = candidate
+    except Exception:
+        pass
+
+    # Pass 2: Surgical per-word LLM fallback if any stubborn CJK characters still remain
+    if not cancelled() and _CJK_RE.search(repaired):
+        def _translate_single_span(match: re.Match) -> str:
+            zh_word = match.group(0)
+            start, end = match.start(), match.end()
+            prev_text = repaired[:start]
+            en_word = ""
+            try:
+                resp = client.chat.completions.create(
+                    model=model,
+                    messages=[
+                        {
+                            "role": "system",
+                            "content": "Translate the Chinese word into 1 to 3 idiomatic American English words only. No Chinese, no quotes, no explanation.",
+                        },
+                        {"role": "user", "content": zh_word},
+                    ],
+                    temperature=0.0,
+                    max_tokens=16,
+                    stream=False,
+                )
+                if resp.choices and resp.choices[0].message:
+                    cand = _match_inline_case(resp.choices[0].message.content or "", prev_text)
+                    if cand and not _CJK_RE.search(cand):
+                        en_word = cand
+            except Exception:
+                pass
+
+            if not en_word:
+                return zh_word
+
+            prefix = " " if start > 0 and (repaired[start - 1].isalnum() or repaired[start - 1] in ",;:)]") else ""
+            suffix = " " if end < len(repaired) and (repaired[end].isalnum() or repaired[end] == "(") else ""
+            return f"{prefix}{en_word}{suffix}"
+
+        repaired = _CJK_RE.sub(_translate_single_span, repaired)
+
+    if not _CJK_RE.search(repaired):
+        repaired = _normalize_leaked_punctuation(repaired)
+    return repaired
+
+
 class TranslationWorker(QThread):
     """Translates via Online AI, Scheme B (Ollama), or Scheme A (Argos) with automatic fallback & CJK-leak repair."""
 
@@ -297,91 +407,9 @@ class TranslationWorker(QThread):
         return detect_translation_direction(text)
 
     def _repair_leaked_chinese(self, client: OpenAI, model: str, draft: str) -> str:
-        """Eliminate any accidental Chinese characters leaked into a zh->en translation using the same LLM."""
-        if self._cancelled or not _CJK_RE.search(draft):
-            return draft
-
-        leaked_spans = _CJK_RE.findall(draft)
-        leaked_terms = ", ".join(dict.fromkeys(leaked_spans))
-        repaired = draft
-
-        # Pass 1: Full-sentence idiomatic American English proofreading pass by the active LLM
-        try:
-            resp = client.chat.completions.create(
-                model=model,
-                messages=[
-                    {
-                        "role": "system",
-                        "content": (
-                            "You are an English copy-editor. Fix the English text inside <draft>...</draft> "
-                            "by replacing every untranslated Chinese word or phrase with natural, idiomatic American English. "
-                            "Output ONLY the final 100% pure English text with ZERO Chinese characters and NO commentary."
-                        ),
-                    },
-                    {
-                        "role": "user",
-                        "content": (
-                            f"Replace the leaked Chinese words ({leaked_terms}) with natural English "
-                            f"so the entire text is pure English:\n<draft>\n{draft}\n</draft>"
-                        ),
-                    },
-                ],
-                temperature=0.0,
-                stream=False,
-            )
-            if self._cancelled:
-                return repaired
-            if resp.choices and resp.choices[0].message:
-                candidate = (resp.choices[0].message.content or "").strip()
-                candidate = re.sub(r"^<draft>\s*|\s*</draft>$", "", candidate).strip()
-                if candidate and len(_CJK_RE.findall(candidate)) < len(leaked_spans):
-                    repaired = candidate
-        except Exception:
-            pass
-
-        # Pass 2: Surgical per-word LLM fallback if any stubborn CJK characters still remain
-        if not self._cancelled and _CJK_RE.search(repaired):
-            repaired = self._replace_remaining_cjk_spans(client, model, repaired)
-
-        if not _CJK_RE.search(repaired):
-            repaired = _normalize_leaked_punctuation(repaired)
-        return repaired
-
-    def _replace_remaining_cjk_spans(self, client: OpenAI, model: str, text: str) -> str:
-        def _translate_single_span(match: re.Match) -> str:
-            zh_word = match.group(0)
-            start, end = match.start(), match.end()
-            prev_text = text[:start]
-            en_word = ""
-            try:
-                resp = client.chat.completions.create(
-                    model=model,
-                    messages=[
-                        {
-                            "role": "system",
-                            "content": "Translate the Chinese word into 1 to 3 idiomatic American English words only. No Chinese, no quotes, no explanation.",
-                        },
-                        {"role": "user", "content": zh_word},
-                    ],
-                    temperature=0.0,
-                    max_tokens=16,
-                    stream=False,
-                )
-                if resp.choices and resp.choices[0].message:
-                    cand = _match_inline_case(resp.choices[0].message.content or "", prev_text)
-                    if cand and not _CJK_RE.search(cand):
-                        en_word = cand
-            except Exception:
-                pass
-
-            if not en_word:
-                return zh_word
-
-            prefix = " " if start > 0 and (text[start - 1].isalnum() or text[start - 1] in ",;:)]") else ""
-            suffix = " " if end < len(text) and (text[end].isalnum() or text[end] == "(") else ""
-            return f"{prefix}{en_word}{suffix}"
-
-        return _CJK_RE.sub(_translate_single_span, text)
+        return _repair_leaked_chinese_with_llm(
+            client, model, draft, is_cancelled=lambda: self._cancelled
+        )
 
     def _stream_openai_like(self, client: OpenAI, model: str, text: str) -> str:
         direction = self._effective_direction(text)
@@ -1000,3 +1028,172 @@ class ConnectionTestWorker(QThread):
             self.succeeded.emit(f"在线 AI 连接成功！测试翻译结果：{sample or '(空响应)'}")
         except Exception as exc:
             self.failed.emit(_format_api_error(exc, is_ollama=False))
+
+
+class ChatWorker(QThread):
+    """Pure-English multi-turn conversational worker using the active Online AI or Local Ollama model."""
+
+    # (effective_mode: "ai"|"ollama", is_fallback: bool, detail_label: str)
+    mode_resolved = Signal(str, bool, str)
+    token_received = Signal(str)
+    reply_corrected = Signal(str)
+    finished_reply = Signal(str, str)  # (full_text, effective_mode)
+    error_occurred = Signal(str)
+
+    def __init__(
+        self,
+        history: list[dict[str, str]],
+        config: AppConfig,
+        initiate_topic: bool = False,
+        parent=None,
+    ) -> None:
+        super().__init__(parent)
+        self._history = [
+            {"role": str(m.get("role", "user")), "content": str(m.get("content", ""))}
+            for m in history
+            if str(m.get("content", "")).strip()
+        ]
+        self._config = config
+        self._initiate_topic = initiate_topic
+        self._cancelled = False
+
+    def cancel(self) -> None:
+        self._cancelled = True
+
+    def _build_messages(self) -> list[dict[str, str]]:
+        msgs: list[dict[str, str]] = [{"role": "system", "content": ENGLISH_CHAT_SYSTEM_PROMPT}]
+        if self._initiate_topic and not self._history:
+            msgs.append({"role": "user", "content": ENGLISH_CHAT_TOPIC_STARTER_PROMPT})
+        else:
+            # Keep recent turns to stay snappy on local 3B/7B models while preserving context
+            msgs.extend(self._history[-24:])
+        return msgs
+
+    def _stream_chat(self, client: OpenAI, model: str) -> str:
+        messages = self._build_messages()
+        temp = 0.82 if self._initiate_topic else 0.65
+        chunks: list[str] = []
+        response = client.chat.completions.create(
+            model=model,
+            messages=messages,
+            temperature=temp,
+            stream=True,
+        )
+        try:
+            for chunk in response:
+                if self._cancelled:
+                    break
+                if not chunk.choices:
+                    continue
+                delta = chunk.choices[0].delta
+                content = getattr(delta, "content", None)
+                if content:
+                    chunks.append(content)
+                    self.token_received.emit(content)
+        finally:
+            close_fn = getattr(response, "close", None)
+            if callable(close_fn):
+                try:
+                    close_fn()
+                except Exception:
+                    pass
+
+        result = "".join(chunks).strip()
+        # Enforce 100% pure English via active LLM proofreader if a local small model leaks Chinese
+        if not self._cancelled and result and _CJK_RE.search(result):
+            fixed = _repair_leaked_chinese_with_llm(
+                client, model, result, is_cancelled=lambda: self._cancelled
+            )
+            if not self._cancelled and fixed and fixed != result:
+                result = fixed
+                self.reply_corrected.emit(result)
+        return result
+
+    def _run_ollama(self, is_fallback: bool = False, reason: str = "") -> None:
+        model = self._config.ollama_model.strip() or "qwen2.5:3b"
+        label = f"自动降级 · Ollama ({model})" if is_fallback else f"本地 Ollama · {model}"
+        if reason and is_fallback:
+            label = f"已自动降级至本地 Ollama ({model})"
+        self.mode_resolved.emit("ollama", is_fallback, label)
+        client = _build_ollama_client(self._config, timeout=60.0)
+        reply = self._stream_chat(client, model)
+        if not self._cancelled:
+            if not reply:
+                self.error_occurred.emit("本地模型未返回有效回复，请重试。")
+            else:
+                self.finished_reply.emit(reply, "ollama")
+
+    def _run_online(self) -> None:
+        model = self._config.model.strip()
+        self.mode_resolved.emit("ai", False, f"在线 AI · {model}")
+        client = _build_online_client(self._config, timeout=35.0)
+        reply = self._stream_chat(client, model)
+        if not self._cancelled:
+            if not reply:
+                self.error_occurred.emit("在线模型未返回有效回复，请重试。")
+            else:
+                self.finished_reply.emit(reply, "ai")
+
+    def run(self) -> None:
+        mode = self._config.translation_mode
+
+        # Direct local Ollama mode
+        if mode == "ollama":
+            try:
+                self._run_ollama(is_fallback=False)
+            except Exception as exc:
+                if not self._cancelled:
+                    self.error_occurred.emit(_format_api_error(exc, is_ollama=True))
+            return
+
+        # Argos is pure machine translation and cannot chat -> use Online AI if configured, else Local Ollama
+        if mode == "argos":
+            if self._config.api_key.strip():
+                try:
+                    self._run_online()
+                    return
+                except Exception:
+                    if self._cancelled:
+                        return
+            try:
+                self._run_ollama(is_fallback=True, reason="Argos 机翻不支持对话")
+            except Exception as exc:
+                if not self._cancelled:
+                    self.error_occurred.emit(
+                        "当前为方案 A（Argos 离线机翻），不支持多轮对话。\n"
+                        "已尝试自动连接本地 Ollama 也失败："
+                        f"{_format_api_error(exc, is_ollama=True)}\n"
+                        "请在设置中配置在线 AI API Key 或启动本地 Ollama 后重试。"
+                    )
+            return
+
+        # Online AI mode (with optional auto-fallback to Local Ollama)
+        online_err = ""
+        if not self._config.api_key.strip():
+            online_err = "尚未配置 API Key"
+        else:
+            try:
+                self._run_online()
+                return
+            except Exception as exc:
+                if self._cancelled:
+                    return
+                online_err = _format_api_error(exc, is_ollama=False)
+
+        if self._config.auto_fallback_enabled and not self._cancelled:
+            try:
+                self._run_ollama(is_fallback=True, reason=online_err)
+                return
+            except Exception as fallback_exc:
+                if not self._cancelled:
+                    self.error_occurred.emit(
+                        f"在线 AI 对话失败（{online_err}），自动降级本地 Ollama 也失败：\n"
+                        f"{_format_api_error(fallback_exc, is_ollama=True)}"
+                    )
+                return
+
+        if not self._cancelled:
+            if online_err == "尚未配置 API Key":
+                self.error_occurred.emit("尚未配置 API Key，请先在设置中填写 API Key，或切换到本地 Ollama 模式。")
+            else:
+                self.error_occurred.emit(online_err)

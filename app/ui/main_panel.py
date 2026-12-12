@@ -17,6 +17,7 @@ from PySide6.QtWidgets import (
 from app.translator import is_clause_or_sentence_selection, is_primarily_english
 from app.ui.icons import (
     create_app_icon,
+    create_chat_icon,
     create_copy_icon,
     create_maximize_icon,
     create_restore_icon,
@@ -214,6 +215,7 @@ class MainInputPanel(QWidget):
     # Emits (text, force_direction: "auto" | "zh_to_en" | "en_to_zh")
     translate_requested = Signal(str, str)
     settings_requested = Signal()
+    chat_requested = Signal()
     # Emits (selected_snippet, full_translation, source_text)
     analysis_requested = Signal(str, str, str)
     analysis_cancelled = Signal()
@@ -299,6 +301,16 @@ class MainInputPanel(QWidget):
         self._offline_badge.hide()
         header.addWidget(self._offline_badge)
         header.addStretch(1)
+
+        chat_btn = QPushButton(" 英语对话", self._card)
+        chat_btn.setObjectName("TitleChatBtn")
+        chat_btn.setFixedHeight(28)
+        chat_btn.setToolTip("打开独立纯英语 AI 对话练习窗口（支持查词、翻译、句段解析与朗读）")
+        chat_btn.setIcon(create_chat_icon(14, "#1D4ED8"))
+        chat_btn.setIconSize(QSize(14, 14))
+        chat_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        chat_btn.clicked.connect(self.chat_requested.emit)
+        header.addWidget(chat_btn)
 
         settings_btn = QPushButton(self._card)
         settings_btn.setObjectName("TitleIconBtn")

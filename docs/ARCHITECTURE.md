@@ -24,21 +24,22 @@ translation/
 │       └── README.txt
 └── app/
     ├── config.py                        # AppConfig 数据结构与 config.json 原子读写（含翻译、离线与 TTS 配置）
-    ├── controller.py                    # 核心调度中心：串联 OS 钩子、托盘菜单、全部窗口、TTS 播放与 QThread 线程
-    ├── os_monitor.py                    # pynput 全局鼠标监听、Win32 多格式无损剪贴板保护、截图/终端/WSL/VS Code 排除与全局热键
+    ├── controller.py                    # 核心调度中心：串联 OS 钩子、托盘菜单、全部窗口（含对话窗）、TTS 播放与 QThread 线程
+    ├── os_monitor.py                    # pynput 全局鼠标监听、点击时按需无损剪贴板保护、UIPI 管理员窗口检测、截图/独立终端/WSL 排除与全局热键
     ├── offline_engine.py                # Argos 懒加载与 Stanza 纯离线补丁、词组区间对齐器、长难句/习语 JSON 解析器
     ├── syntax_parser.py                 # 基于本地 spaCy (en_core_web_md) 的英文依存树短语归并解析器、倒装拆分与离线词组提取
-    ├── translator.py                    # 方向检测、防复读 Prompt、纯 LLM 中译英防漏中文校对及各类异步 QThread Worker
+    ├── translator.py                    # 方向检测、防复读 Prompt、共享纯 LLM 防漏中文校对及翻译/解析/查词/纯英语对话 ChatWorker
     ├── tts_engine.py                    # Kokoro-82M ONNX 懒加载合成引擎、LRU 内存缓存与 Windows 异步音频播放管理器
     └── ui/
-        ├── styles.py                    # Fusion 浅色主题、全局 QToolTip 与各窗口 QSS、阴影、WS_EX_NOACTIVATE、屏幕钳位
-        ├── icons.py                     # 纯代码矢量图标绘制（应用、设置、复制、最大化/还原、朗读喇叭、停止按钮）
+        ├── styles.py                    # Fusion 浅色主题、全局 QToolTip 与各窗口（含对话窗）QSS、阴影、WS_EX_NOACTIVATE、屏幕钳位
+        ├── icons.py                     # 纯代码矢量图标绘制（应用、对话气泡、设置、复制、最大化/还原、朗读喇叭、停止按钮）
         ├── check_white.png              # 复选框白色对勾图标
         ├── chevron_down.png             # 下拉框箭头图标
-        ├── float_button.py              # 路径 1：无焦点悬浮胶囊 [译 | >] 与上下排版方向菜单
+        ├── float_button.py              # 路径 1：无焦点悬浮胶囊 [译 | >]（含 WM_MOUSEACTIVATE 拦截）与上下排版方向菜单
         ├── result_card.py               # 路径 1：完整原文+译文双框可 8 方向缩放悬浮卡片（支持英文定向解析与朗读）
-        ├── main_panel.py                # 路径 2：可缩放/全屏主输入输出面板（SourceTextEdit 同步支持英译中原文下划线与查词）
-        ├── output_edit.py               # 通用可交互文本框（智能自动滚屏、词组下划线）与三段式句段解析抽屉 AnalysisDrawer
+        ├── main_panel.py                # 路径 2：可缩放/全屏主输入输出面板（右上角含「英语对话」入口，SourceTextEdit 支持英译中原句下划线查词）
+        ├── chat_window.py               # 路径 4：独立可 8 方向缩放纯英语 AI 对话窗（双模式开场、QPainter 内白外深渐变气泡、复用翻译/查词/解析/朗读）
+        ├── output_edit.py               # 通用可交互文本框（智能自动滚屏、可配底色词组下划线）与三段式句段解析抽屉 AnalysisDrawer
         ├── syntax_view.py               # 彩色下划线句法结构图自定义绘制画布（SyntaxDiagramCanvas）与修饰说明气泡
         ├── lookup_popup.py              # 单击下划线弹出的五栏结构化离线词典卡片（支持朗读与 8 方向缩放）
         └── settings_dialog.py           # 紧凑下拉式设置窗口（三引擎配置、连通性测试、Ollama 模型刷新、Kokoro 声线语速试听）
@@ -63,7 +64,8 @@ flowchart TB
         Tray["QSystemTrayIcon (系统托盘 & 快速模式切换)"]
         FB["FloatTranslateButton (无焦点胶囊与方向菜单)"]
         RC["FloatingResultCard (完整原文+译文悬浮卡片)"]
-        MP["MainInputPanel (可缩放/全屏主面板)"]
+        MP["MainInputPanel (可缩放/全屏主面板 · 含英语对话入口)"]
+        CW["EnglishChatWindow (独立可缩放纯英语对话窗)"]
         Drawer["AnalysisDrawer (句法图 + 长难句拆解 + 地道习语)"]
         LP["OfflineLookupPopup (五栏词典卡片 + 单词朗读)"]
         SD["SettingsDialog (设置窗口 + 语音试听)"]
@@ -71,8 +73,9 @@ flowchart TB
     end
 
     subgraph Workers["QThread 异步工作线程"]
-        WClip["SelectionCaptureWorker (无损划词提取)"]
-        WTrans["TranslationWorker (三引擎流式翻译 & 自动降级)"]
+        WClip["SelectionCaptureWorker (点击译时按需无损取词)"]
+        WTrans["TranslationWorker (三引擎流式翻译 / 气泡译文 / 草稿中译英)"]
+        WChat["ChatWorker (纯英语多轮对话 & 防漏中文校对)"]
         WSeg["PhraseSegmentationWorker (英文词组下划线切分)"]
         WAnal["AnalysisWorker (Phase 1 本地 spaCy + Phase 2 AI 拆解)"]
         WLook["OfflineLookupWorker (单词/词组离线释义)"]
@@ -103,11 +106,18 @@ flowchart TB
     WTrans --> Argos
     WTrans -->|"流式 Token / 纯 LLM 校对"| RC
     WTrans -->|"流式 Token / 纯 LLM 校对"| MP
+    WTrans -->|"气泡中文译文 / 输入框中→英"| CW
+
+    Ctrl --> WChat
+    WChat --> Cloud
+    WChat --> Ollama
+    WChat -->|"纯英语流式回复"| CW
 
     Ctrl --> WSeg
     WSeg --> SpaCy
     WSeg -->|"TextSpan 下划线 (自动锚定英文侧)"| RC
     WSeg -->|"TextSpan 下划线 (自动锚定英文侧)"| MP
+    WSeg -->|"TextSpan 下划线 (对话气泡)"| CW
 
     Ctrl --> WAnal
     WAnal -->|"Phase 1 (~15ms 秒出)"| SpaCy
@@ -122,6 +132,7 @@ flowchart TB
     WTTS --> Kokoro
     WTTS -->|"双槽轮换 WAV 异步播放"| RC
     WTTS -->|"双槽轮换 WAV 异步播放"| MP
+    WTTS -->|"双槽轮换 WAV 异步播放"| CW
     WTTS -->|"双槽轮换 WAV 异步播放"| LP
 
     Ctrl <--> CFG
@@ -132,37 +143,48 @@ flowchart TB
 
 ## 三、核心机制流程
 
-### 1. 防误触截图与终端的无损划词时序
+### 1. 零干扰按需取词与终端/截图避让时序
 
 ```mermaid
 sequenceDiagram
     actor User as 用户 (任意外部软件)
     participant Mouse as GlobalMouseMonitor
     participant Ctrl as AppController
-    participant Clip as SelectionCaptureWorker
     participant Btn as FloatTranslateButton
+    participant Clip as SelectionCaptureWorker
     participant Card as FloatingResultCard
 
     User->>Mouse: 左键按下并拖拽松开
     Mouse->>Ctrl: 发射 mouse_pressed
-    Note over Ctrl: 同时检测前景窗口与鼠标指针下方窗口:<br/>若为截图工具 / CMD / PowerShell / Windows Terminal /<br/>WSL / Ubuntu / VS Code / 桌面 / 任务栏 / 自家窗口，立即标记跳过
+    Note over Ctrl: 同时检测前景窗口与鼠标指针下方窗口:<br/>若为截图工具 / CMD / PowerShell / Windows Terminal /<br/>WSL / Ubuntu / 桌面 / 任务栏 / 自家窗口(含对话窗)，立即标记跳过
     Mouse->>Ctrl: 发射 selection_drag_released (位移 >= 10px)
-    alt 拖拽命中排除白名单或自家窗口
-        Note over Ctrl: 直接忽略，绝不发送 Ctrl+C，零触碰剪贴板与终端选区
-    else 正常外部软件划词
-        Ctrl->>Clip: 启动后台提取线程
-        Note over Clip: 1. Win32 只读快照 (文本 + CF_DIB 图片 + 文件)<br/>2. 记录 GetClipboardSequenceNumber 序列号<br/>3. 发送 Ctrl+VK_C (兼容中文输入法)，等待 80ms<br/>4. 若序列号未变或无文本格式 -> 零修改直接返回<br/>5. 读取选中文本后无损还原原剪贴板快照
-        Clip-->>Ctrl: 返回选中文本
-        Ctrl->>Btn: 鼠标右下方弹出 [译 | >] (WS_EX_NOACTIVATE 不抢焦点)
-        User->>Btn: 点 "译" 或点 ">" 选 "中译英 / 英译中"
-        Btn->>Ctrl: 隐藏胶囊并触发翻译
-        Ctrl->>Card: 弹出含完整原文与译文的悬浮卡片并流式翻译
+    alt 拖拽命中排除白名单、标题栏/滚动条或自家窗口
+        Note over Ctrl: 直接忽略，绝不弹出胶囊
+    else 正常外部软件划词 (含浏览器、文档、IDE)
+        Note over Ctrl: 松开鼠标零按键、零剪贴板操作，绝不干扰原生选区与 Ctrl+C
+        Ctrl->>Btn: 鼠标右下方弹出 [译 | >] (WS_EX_NOACTIVATE + WM_MOUSEACTIVATE 拦截)
+        alt 用户仅做普通复制或点击其他区域
+            Btn->>Btn: 自动隐藏，全程零副作用
+        else 用户点击 "译" 或点 ">" 选 "中译英 / 英译中"
+            Btn->>Ctrl: 隐藏胶囊并触发按需取词
+            Ctrl->>Clip: 启动后台提取线程
+            Note over Clip: 1. 检测前景进程是否受管理员权限 (UIPI) 隔离<br/>2. Win32 只读快照 (文本 + CF_DIB 图片 + 文件)<br/>3. 发送 Ctrl+VK_C 并自适应轮询剪贴板序列号 (最高 260ms)<br/>4. 读取选中文本后无损还原原剪贴板快照
+            Clip-->>Ctrl: 返回选中文本 (或 UIPI 权限提示)
+            Ctrl->>Card: 弹出含完整原文与译文的悬浮卡片并流式翻译
+        end
     end
 ```
 
 ---
 
-### 2. 三引擎路由与「英文定向」混合解析闭环
+### 2. 独立纯英语 AI 对话窗口与能力复用流
+
+- **入口隔离与独立生命周期**：仅 `MainInputPanel` 顶部标题栏发出 `chat_requested`，由 `AppController.open_chat_window()` 懒创建无父窗口的独立 `EnglishChatWindow`。窗口注册进 `_is_point_in_own_window()` 防止窗内划词触发全局悬浮胶囊；点击窗口外区域或按 `Esc` 不关闭，点击 `×` 仅 `hide()` 保留内存会话，仅在 `AppController.quit_app()` 调用 `prepare_for_app_exit()` 时清空历史并销毁。
+- **双模式与能力复用**：欢迎页提供「模型主动选题开聊（`ChatWorker(initiate_topic=True)`）」与「用户直接开聊」两路入口。对话区每个气泡内嵌自适应高度的 `AutoHeightSelectableEdit`，复用 `PhraseSegmentationWorker`（下划线标注）、`OfflineLookupWorker`（单击五栏查词）、`TranslationWorker`（气泡内一键流式 `en_to_zh` 翻译与输入框草稿 `zh_to_en` 转换）、`AnalysisWorker`（窗口底部可拖拽分隔的 `AnalysisDrawer`）与 `TTSPlayer`（按 `chat_bubble_<id>` / `chat_analysis` 隔离同步播放状态）。
+
+---
+
+### 3. 三引擎路由与「英文定向」混合解析闭环
 
 项目坚持 **「解析与朗读只针对英文」** 原则：中译英时所有下划线、点击查词、句段结构标注与朗读自动绑定在**译文（英文）框**；英译中时自动绑定在**原文（英文）框**。
 
@@ -206,3 +228,4 @@ flowchart LR
 - **倒装疑问句句法拆分**：`SpacySyntaxParser._extract_clause()` 按 token 实际连续性把动词组切分为多个连续区间，确保 `Does [this] mean`、`Would [subject] fix` 等疑问倒装句中的助动词不会吞并中间的主语成分。
 - **Argos 真离线补丁**：`offline_engine.py` 对 `StanzaSentencizer` 注入 `download_method=None`，并对短文本（`≤80` 字符）直接走纯 Python 分句，彻底阻断其访问 `raw.githubusercontent.com`。
 - **Windows 异步 WAV 播放**：Python `winsound` 不允许 `SND_MEMORY | SND_ASYNC` 同时使用，`TTSPlayer` 通过系统临时目录双槽轮换 WAV 文件配合 `SND_FILENAME | SND_ASYNC` 实现不卡 UI、切换无文件锁、随时秒停与退出自动清理。
+- **独立对话气泡层次绘制与 QSS 隔离**：`ChatMessageBubble.paintEvent()` 直接使用 `QPainter` 绘制蓝/绿外层斜向渐变，并围绕无边框文本区叠加多层半透明白色羽化柔光，实现「纯白阅读区 → 向外边框渐深」的舒适层次；消息行包装容器严格限定为 `QWidget#ChatRowWrap { background: transparent; }`，避免透明样式向下级联覆盖角色白底胶囊与操作按钮。`SelectableOutputEdit` 通过 `set_span_block_background(None)` 关闭聊天气泡内的灰蓝段落底色，防止下划线渲染覆盖气泡配色。

@@ -8,9 +8,13 @@
 
 from __future__ import annotations
 
+import os
 import shutil
 import sys
 from pathlib import Path
+
+# PyTorch 2.6+ 默认开启 torch.load(weights_only=True)，会拦截 Argos 内置旧格式 Stanza 权重 (gsdsimp.pt)
+os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
 
 import argostranslate.package
 import argostranslate.translate
@@ -73,6 +77,13 @@ def download_and_install() -> int:
         print(f"     安装完成：{label}")
 
     print("\n[4/4] 正在进行离线互译自检…")
+    try:
+        from app.offline_engine import _patch_argos_strictly_offline
+
+        _patch_argos_strictly_offline()
+    except Exception:
+        pass
+
     zh_sample = "你好，这个翻译工具现在支持完全离线使用。"
     en_sample = "This translator now works completely offline."
 

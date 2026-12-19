@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import threading
 from dataclasses import dataclass
@@ -94,7 +95,9 @@ def _offline_split_sentences(text: str) -> list[str]:
 
 
 def _patch_argos_strictly_offline() -> None:
-    """Prevent Argos Translate's StanzaSentencizer from phoning home to raw.githubusercontent.com."""
+    """Prevent Argos Translate's StanzaSentencizer from phoning home and ensure PyTorch 2.6+ compatibility."""
+    # PyTorch 2.6+ defaults torch.load(weights_only=True), which blocks Argos/Stanza legacy .pt checkpoints
+    os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
     try:
         import argostranslate.sbd as argos_sbd
         import argostranslate.settings as argos_settings
@@ -152,6 +155,7 @@ class ArgosOfflineEngine:
     @classmethod
     def _ensure_loaded(cls, config: AppConfig):
         with cls._lock:
+            os.environ.setdefault("TORCH_FORCE_NO_WEIGHTS_ONLY_LOAD", "1")
             try:
                 import argostranslate.package as argos_pkg
                 import argostranslate.translate as argos_translate

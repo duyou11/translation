@@ -20,10 +20,13 @@ translation/
 ├── models/
 │   ├── argos/                           # 方案 A：Argos 离线机翻语言包目录（*.argosmodel 由用户下载后放置）
 │   │   └── README.txt
+│   ├── asr/                             # 离线英文语音转写模型目录（faster-whisper 如 base.en/、small.en/）
+│   │   └── README.txt
 │   └── tts/                             # Kokoro-82M 离线美语语音包目录（*.onnx 与 *.bin 由用户下载后放置）
 │       └── README.txt
 └── app/
-    ├── config.py                        # AppConfig 数据结构与 config.json 原子读写（含翻译、离线与 TTS 配置）
+    ├── asr_engine.py                    # 共享离线 ASR 引擎（faster-whisper + Silero VAD ONNX + PyAudioWPatch 双路径采集）
+    ├── config.py                        # AppConfig 数据结构与 config.json 原子读写（含翻译、离线、TTS 与 ASR 配置）
     ├── controller.py                    # 核心调度中心：串联 OS 钩子、托盘菜单、全部窗口（含对话窗）、TTS 播放与 QThread 线程
     ├── os_monitor.py                    # pynput 全局鼠标监听、点击时按需无损剪贴板保护、UIPI 管理员窗口检测、截图/独立终端/WSL 排除与全局热键
     ├── offline_engine.py                # Argos 懒加载与 Stanza 纯离线补丁、词组区间对齐器、长难句/习语 JSON 解析器
@@ -37,8 +40,9 @@ translation/
         ├── chevron_down.png             # 下拉框箭头图标
         ├── float_button.py              # 路径 1：无焦点悬浮胶囊 [译 | >]（含 WM_MOUSEACTIVATE 拦截）与上下排版方向菜单
         ├── result_card.py               # 路径 1：完整原文+译文双框可 8 方向缩放悬浮卡片（支持英文定向解析与朗读）
-        ├── main_panel.py                # 路径 2：可缩放/全屏主输入输出面板（右上角含「英语对话」入口，SourceTextEdit 支持英译中原句下划线查词）
-        ├── chat_window.py               # 路径 4：独立可 8 方向缩放纯英语 AI 对话窗（双模式开场、QPainter 内白外深渐变气泡、复用翻译/查词/解析/朗读）
+        ├── main_panel.py                # 路径 2：可缩放/全屏主输入输出面板（含「音频转写」「英语对话」入口及原文麦克风语音输入）
+        ├── chat_window.py               # 路径 4：独立可 8 方向缩放纯英语 AI 对话窗（双模式开场、渐变气泡、麦克风语音输入与全套解析复用）
+        ├── transcription_window.py      # 路径 5：独立可 8 方向缩放连贯转写窗（视频回环/麦克风切换、句尾灰斜体初级识别→无缝拼接正文、单击查词与划选浮窗直通）
         ├── output_edit.py               # 通用可交互文本框（智能自动滚屏、可配底色词组下划线）与三段式句段解析抽屉 AnalysisDrawer
         ├── syntax_view.py               # 彩色下划线句法结构图自定义绘制画布（SyntaxDiagramCanvas）与修饰说明气泡
         ├── lookup_popup.py              # 单击下划线弹出的五栏结构化离线词典卡片（支持朗读与 8 方向缩放）
@@ -229,3 +233,4 @@ flowchart LR
 - **Argos 真离线补丁**：`offline_engine.py` 对 `StanzaSentencizer` 注入 `download_method=None`，并对短文本（`≤80` 字符）直接走纯 Python 分句，彻底阻断其访问 `raw.githubusercontent.com`。
 - **Windows 异步 WAV 播放**：Python `winsound` 不允许 `SND_MEMORY | SND_ASYNC` 同时使用，`TTSPlayer` 通过系统临时目录双槽轮换 WAV 文件配合 `SND_FILENAME | SND_ASYNC` 实现不卡 UI、切换无文件锁、随时秒停与退出自动清理。
 - **独立对话气泡层次绘制与 QSS 隔离**：`ChatMessageBubble.paintEvent()` 直接使用 `QPainter` 绘制蓝/绿外层斜向渐变，并围绕无边框文本区叠加多层半透明白色羽化柔光，实现「纯白阅读区 → 向外边框渐深」的舒适层次；消息行包装容器严格限定为 `QWidget#ChatRowWrap { background: transparent; }`，避免透明样式向下级联覆盖角色白底胶囊与操作按钮。`SelectableOutputEdit` 通过 `set_span_block_background(None)` 关闭聊天气泡内的灰蓝段落底色，防止下划线渲染覆盖气泡配色。
+- **共享离线 ASR 双路径架构（免 PyTorch）**：`app/asr_engine.py` 采用线程安全懒加载单例 `SharedASREngine`（`faster-whisper` CTranslate2 + `Silero VAD v6` ONNX + `PyAudioWPatch`），一库同时支撑 **路径 A（`LiveTranscriptionSession`：WASAPI Loopback 视频音频与麦克风实时流式转写，带 256ms 前摇与背压保护）** 和 **路径 B（`MicUtteranceRecorder`：对话窗/主面板点按录完一整句，录音前自动停止 Kokoro 朗读防回声，经 VAD 裁首尾静音后高精度识别填回输入框）**。转写窗采用单文本流 `ContinuousTranscriptEdit`（自动做边界重词去重与句中衔接，仅长停顿且前句闭合时才换行分段，划选期间自动暂缓重绘防抖动）；新增定稿片段增量走本地 `spaCy` 挂单词/词组下划线供单击查词，拖选文本直接透传给悬浮 `[译 | >]` 按钮零剪贴板触发翻译与句段解析。

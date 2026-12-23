@@ -15,6 +15,7 @@ from PySide6.QtGui import (
     QPainterPath,
     QPen,
     QResizeEvent,
+    QTextCursor,
     QWheelEvent,
 )
 from PySide6.QtWidgets import (
@@ -37,6 +38,7 @@ from app.ui.icons import (
     create_chat_icon,
     create_copy_icon,
     create_maximize_icon,
+    create_mic_icon,
     create_restore_icon,
     create_speaker_icon,
     create_stop_icon,
@@ -113,6 +115,26 @@ class ChatInputEdit(QTextEdit):
             if self.toPlainText().strip():
                 self.send_triggered.emit()
             return
+
+        # When cursor is on the last visual line, pressing Down jumps straight to the very end
+        if (
+            event.key() == Qt.Key.Key_Down
+            and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier))
+        ):
+            before_pos = self.textCursor().position()
+            super().keyPressEvent(event)
+            cur = self.textCursor()
+            doc_end = max(0, self.document().characterCount() - 1)
+            if cur.position() == before_pos and before_pos < doc_end:
+                move_mode = (
+                    QTextCursor.MoveMode.KeepAnchor
+                    if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+                    else QTextCursor.MoveMode.MoveAnchor
+                )
+                cur.movePosition(QTextCursor.MoveOperation.End, move_mode)
+                self.setTextCursor(cur)
+            return
+
         super().keyPressEvent(event)
 
 
@@ -481,6 +503,8 @@ class EnglishChatWindow(QWidget):
     bubble_translate_requested = Signal(int, str)
     # Translate user's Chinese draft in the input box into English
     draft_translate_requested = Signal(str)
+    # Path B: Push-to-talk microphone utterance input
+    mic_toggle_requested = Signal()
     # Reuse app's 2-phase syntax analysis & offline word/phrase lookup & Kokoro TTS
     analysis_requested = Signal(str, str, str)
     analysis_cancelled = Signal()
@@ -777,11 +801,26 @@ class EnglishChatWindow(QWidget):
         self._send_btn.setObjectName("ChatSendBtn")
         self._send_btn.setProperty("stop_mode", False)
         self._send_btn.setFixedHeight(32)
-        self._send_btn.setMinimumWidth(86)
+        self._send_btn.setMinimumWidth(118)
         self._send_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._send_btn.setEnabled(False)
         self._send_btn.clicked.connect(self._on_send_or_stop_clicked)
         btn_col.addWidget(self._send_btn)
+
+        sub_btn_row = QHBoxLayout()
+        sub_btn_row.setContentsMargins(0, 0, 0, 0)
+        sub_btn_row.setSpacing(5)
+
+        self._mic_btn = QPushButton(" 语音", composer_frame)
+        self._mic_btn.setObjectName("ChatMicBtn")
+        self._mic_btn.setProperty("recording", False)
+        self._mic_btn.setFixedHeight(28)
+        self._mic_btn.setIcon(create_mic_icon(13, "#047857"))
+        self._mic_btn.setIconSize(QSize(13, 13))
+        self._mic_btn.setToolTip("点击开始说英文，说完再次点击离线转写并填入输入框（自动暂停朗读防回声）")
+        self._mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mic_btn.clicked.connect(self.mic_toggle_requested.emit)
+        sub_btn_row.addWidget(self._mic_btn)
 
         self._draft_translate_btn = QPushButton("中→英", composer_frame)
         self._draft_translate_btn.setObjectName("DraftTranslateBtn")
@@ -790,8 +829,9 @@ class EnglishChatWindow(QWidget):
         self._draft_translate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self._draft_translate_btn.setEnabled(False)
         self._draft_translate_btn.clicked.connect(self._on_draft_translate_clicked)
-        btn_col.addWidget(self._draft_translate_btn)
+        sub_btn_row.addWidget(self._draft_translate_btn)
 
+        btn_col.addLayout(sub_btn_row)
         btn_col.addStretch(1)
         composer_row.addLayout(btn_col)
         layout.addWidget(composer_frame)
@@ -1164,6 +1204,40 @@ class EnglishChatWindow(QWidget):
 
     def show_status_message(self, message: str) -> None:
         self._status_label.setText(message)
+
+    def set_mic_state(self, state: str) -> None:
+        is_rec = state == "recording"
+        is_trans = state == "transcribing"
+        self._mic_btn.setProperty("recording", is_rec)
+        self._mic_btn.setEnabled(not is_trans)
+        if is_rec:
+            self._mic_btn.setIcon(create_stop_icon(10, "#DC2626"))
+            self._mic_btn.setText(" 停止")
+        elif is_trans:
+            self._mic_btn.setIcon(create_mic_icon(13, "#94A3B8"))
+            self._mic_btn.setText(" 转写中")
+        else:
+            self._mic_btn.setIcon(create_mic_icon(13, "#047857"))
+            self._mic_btn.setText(" 语音")
+        self._mic_btn.style().unpolish(self._mic_btn)
+        self._mic_btn.style().polish(self._mic_btn)
+
+    def insert_transcribed_text(self, english_text: str) -> None:
+        cleaned = english_text.strip()
+        if not cleaned:
+            return
+        if self._stack.currentIndex() == 0:
+            self._stack.setCurrentIndex(1)
+            self._empty_chat_hint.setVisible(not self._history)
+        existing = self._input_edit.toPlainText().strip()
+        combined = f"{existing} {cleaned}".strip() if existing else cleaned
+        self._input_edit.setPlainText(combined)
+        cursor = self._input_edit.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self._input_edit.setTextCursor(cursor)
+        self._sync_composer_buttons()
+        self._input_edit.setFocus()
+        self._status_label.setText("语音转写完成 · 确认后按 Enter 发送")
 
     # ------------------------------------------------------------------
     # Maximize / Restore & 8-direction manual edge/corner resizing

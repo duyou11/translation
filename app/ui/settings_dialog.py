@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.asr_engine import ASR_MODEL_CHOICES, SharedASREngine
 from app.config import AppConfig
 from app.translator import ConnectionTestWorker, OllamaModelListWorker
 from app.tts_engine import KOKORO_SPEEDS, KOKORO_VOICES, TTSPlayer
@@ -240,6 +241,49 @@ class SettingsDialog(QDialog):
         root.addWidget(tts_frame)
 
         # ------------------------------------------------------------------
+        # Offline ASR Settings (faster-whisper + Silero VAD, shared by Video & Mic)
+        # ------------------------------------------------------------------
+        asr_frame = QFrame(body)
+        asr_frame.setObjectName("ModeCard")
+        asr_layout = QVBoxLayout(asr_frame)
+        asr_layout.setContentsMargins(12, 10, 12, 10)
+        asr_layout.setSpacing(8)
+
+        asr_header = QHBoxLayout()
+        asr_title = QLabel("离线音频转写（视频音频 & 麦克风 · faster-whisper）", asr_frame)
+        asr_title.setStyleSheet("font-weight: 600; color: #0F172A;")
+        asr_header.addWidget(asr_title)
+        asr_header.addStretch(1)
+
+        asr_check_btn = QPushButton("检测转写环境", asr_frame)
+        asr_check_btn.setObjectName("SecondaryBtn")
+        asr_check_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        asr_check_btn.clicked.connect(self._check_asr_status)
+        asr_header.addWidget(asr_check_btn)
+        asr_layout.addLayout(asr_header)
+
+        asr_form = QFormLayout()
+        asr_form.setLabelAlignment(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter)
+        asr_form.setHorizontalSpacing(12)
+        asr_form.setVerticalSpacing(8)
+
+        self._asr_model_combo = QComboBox(asr_frame)
+        self._configure_light_combobox(self._asr_model_combo)
+        for model_id, model_label in ASR_MODEL_CHOICES:
+            self._asr_model_combo.addItem(model_label, model_id)
+        asr_form.addRow("转写模型", self._asr_model_combo)
+
+        self._asr_device_combo = QComboBox(asr_frame)
+        self._configure_light_combobox(self._asr_device_combo)
+        self._asr_device_combo.addItem("自动选择（有独显用 CUDA，否则 CPU INT8）", "auto")
+        self._asr_device_combo.addItem("强制 CPU (INT8 量化，兼容所有电脑)", "cpu")
+        self._asr_device_combo.addItem("优先 NVIDIA CUDA (FP16 独显加速)", "cuda")
+        asr_form.addRow("推理设备", self._asr_device_combo)
+
+        asr_layout.addLayout(asr_form)
+        root.addWidget(asr_frame)
+
+        # ------------------------------------------------------------------
         # Global Interaction Settings
         # ------------------------------------------------------------------
         global_frame = QFrame(body)
@@ -430,6 +474,11 @@ class SettingsDialog(QDialog):
             speed_idx = self._tts_speed_combo.findData(1.0)
         self._tts_speed_combo.setCurrentIndex(max(0, speed_idx))
 
+        asr_model_idx = self._asr_model_combo.findData(cfg.asr_model_size)
+        self._asr_model_combo.setCurrentIndex(max(0, asr_model_idx))
+        asr_dev_idx = self._asr_device_combo.findData(cfg.asr_device)
+        self._asr_device_combo.setCurrentIndex(max(0, asr_dev_idx))
+
         self._hotkey_edit.setText(cfg.hotkey)
         self._threshold_spin.setValue(cfg.drag_threshold)
         self._selection_checkbox.setChecked(cfg.selection_enabled)
@@ -455,6 +504,12 @@ class SettingsDialog(QDialog):
             tts_model_dir=self._config.tts_model_dir or "models/tts",
             tts_voice=tts_voice,
             tts_speed=tts_speed,
+            asr_model_dir=self._config.asr_model_dir or "models/asr",
+            asr_model_size=str(self._asr_model_combo.currentData() or "auto"),
+            asr_device=str(self._asr_device_combo.currentData() or "auto"),
+            asr_vad_threshold=self._config.asr_vad_threshold,
+            asr_silence_ms=self._config.asr_silence_ms,
+            asr_auto_translate=self._config.asr_auto_translate,
             hotkey=self._hotkey_edit.text().strip().lower() or "alt+space",
             selection_enabled=self._selection_checkbox.isChecked(),
             drag_threshold=self._threshold_spin.value(),
@@ -522,6 +577,14 @@ class SettingsDialog(QDialog):
 
     def _on_test_finished(self) -> None:
         self._test_btn.setEnabled(True)
+
+    def _check_asr_status(self) -> None:
+        cfg = self._collect_config()
+        ok, msg = SharedASREngine.check_status(cfg)
+        self._test_status.setStyleSheet(
+            f"font-size: 12px; color: {'#16A34A' if ok else '#DC2626'};"
+        )
+        self._test_status.setText(msg)
 
     def _toggle_tts_preview(self) -> None:
         cfg = self._collect_config()

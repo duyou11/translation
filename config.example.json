@@ -11,6 +11,12 @@
   "tts_model_dir": "models/tts",
   "tts_voice": "af_heart",
   "tts_speed": 1.0,
+  "asr_model_dir": "models/asr",
+  "asr_model_size": "auto",
+  "asr_device": "auto",
+  "asr_vad_threshold": 0.45,
+  "asr_silence_ms": 600,
+  "asr_auto_translate": false,
   "hotkey": "alt+space",
   "selection_enabled": true,
   "drag_threshold": 10

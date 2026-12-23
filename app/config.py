@@ -39,6 +39,14 @@ class AppConfig:
     tts_voice: str = "af_heart"
     tts_speed: float = 1.0
 
+    # Offline ASR: Shared faster-whisper + Silero VAD (Path A loopback video & Path B microphone)
+    asr_model_dir: str = "models/asr"
+    asr_model_size: str = "auto"   # "auto" | "tiny.en" | "base.en" | "small.en" | "medium.en"
+    asr_device: str = "auto"       # "auto" | "cuda" | "cpu"
+    asr_vad_threshold: float = 0.45
+    asr_silence_ms: int = 600
+    asr_auto_translate: bool = False
+
     # Global interaction settings
     hotkey: str = "alt+space"
     selection_enabled: bool = True
@@ -98,6 +106,19 @@ class ConfigManager:
             or defaults["tts_model_dir"],
             "tts_voice": str(raw.get("tts_voice", defaults["tts_voice"])).strip() or defaults["tts_voice"],
             "tts_speed": self._parse_tts_speed(raw.get("tts_speed", defaults["tts_speed"])),
+            "asr_model_dir": str(raw.get("asr_model_dir", defaults["asr_model_dir"])).strip()
+            or defaults["asr_model_dir"],
+            "asr_model_size": str(raw.get("asr_model_size", defaults["asr_model_size"])).strip()
+            or defaults["asr_model_size"],
+            "asr_device": str(raw.get("asr_device", defaults["asr_device"])).strip().lower()
+            or defaults["asr_device"],
+            "asr_vad_threshold": self._parse_float_clamped(
+                raw.get("asr_vad_threshold", defaults["asr_vad_threshold"]), 0.15, 0.85, 0.45
+            ),
+            "asr_silence_ms": self._parse_int_clamped(
+                raw.get("asr_silence_ms", defaults["asr_silence_ms"]), 300, 2000, 600
+            ),
+            "asr_auto_translate": bool(raw.get("asr_auto_translate", defaults["asr_auto_translate"])),
             "hotkey": str(raw.get("hotkey", defaults["hotkey"])).strip() or defaults["hotkey"],
             "selection_enabled": bool(raw.get("selection_enabled", defaults["selection_enabled"])),
             "drag_threshold": self._parse_threshold(raw.get("drag_threshold", defaults["drag_threshold"])),
@@ -141,3 +162,19 @@ class ConfigManager:
             return round(max(0.5, min(parsed, 2.0)), 2)
         except (TypeError, ValueError):
             return 1.0
+
+    @staticmethod
+    def _parse_float_clamped(value: object, lo: float, hi: float, default: float) -> float:
+        try:
+            parsed = float(value)  # type: ignore[arg-type]
+            return round(max(lo, min(parsed, hi)), 2)
+        except (TypeError, ValueError):
+            return default
+
+    @staticmethod
+    def _parse_int_clamped(value: object, lo: int, hi: int, default: int) -> int:
+        try:
+            parsed = int(value)  # type: ignore[arg-type]
+            return max(lo, min(parsed, hi))
+        except (TypeError, ValueError):
+            return default

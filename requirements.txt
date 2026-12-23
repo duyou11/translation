@@ -12,5 +12,11 @@ spacy>=3.7.0
 kokoro-onnx>=0.6.0
 numpy>=2.0.0
 
+# 离线音频转写引擎（可选：视频系统音频回环 + 麦克风语音输入，免 PyTorch）
+PyAudioWPatch>=0.2.12.6
+scipy>=1.11.0
+onnxruntime>=1.17.0
+faster-whisper>=1.1.0
+
 # 方案 A 纯离线神经机翻（可选：Argos Translate；方案 B Ollama 直接复用 openai 协议无需额外包）
 # argostranslate>=1.9.6

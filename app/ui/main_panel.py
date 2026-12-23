@@ -20,10 +20,12 @@ from app.ui.icons import (
     create_chat_icon,
     create_copy_icon,
     create_maximize_icon,
+    create_mic_icon,
     create_restore_icon,
     create_settings_icon,
     create_speaker_icon,
     create_stop_icon,
+    create_waveform_icon,
 )
 from app.ui.output_edit import AnalysisDrawer, SelectableOutputEdit
 from app.ui.styles import FONT_FAMILY, MAIN_PANEL_QSS, apply_drop_shadow, clamp_point_to_screen
@@ -206,6 +208,26 @@ class SourceTextEdit(SelectableOutputEdit):
             if self.toPlainText().strip():
                 self.submit_requested.emit("auto")
             return
+
+        # When cursor is on the last visual line, pressing Down jumps straight to the very end
+        if (
+            event.key() == Qt.Key.Key_Down
+            and not (event.modifiers() & (Qt.KeyboardModifier.ControlModifier | Qt.KeyboardModifier.AltModifier | Qt.KeyboardModifier.MetaModifier))
+        ):
+            before_pos = self.textCursor().position()
+            super().keyPressEvent(event)
+            cur = self.textCursor()
+            doc_end = max(0, self.document().characterCount() - 1)
+            if cur.position() == before_pos and before_pos < doc_end:
+                move_mode = (
+                    QTextCursor.MoveMode.KeepAnchor
+                    if (event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+                    else QTextCursor.MoveMode.MoveAnchor
+                )
+                cur.movePosition(QTextCursor.MoveOperation.End, move_mode)
+                self.setTextCursor(cur)
+            return
+
         super().keyPressEvent(event)
 
 
@@ -216,6 +238,8 @@ class MainInputPanel(QWidget):
     translate_requested = Signal(str, str)
     settings_requested = Signal()
     chat_requested = Signal()
+    transcription_requested = Signal()
+    mic_toggle_requested = Signal()
     # Emits (selected_snippet, full_translation, source_text)
     analysis_requested = Signal(str, str, str)
     analysis_cancelled = Signal()
@@ -302,6 +326,16 @@ class MainInputPanel(QWidget):
         header.addWidget(self._offline_badge)
         header.addStretch(1)
 
+        transcribe_btn = QPushButton(" 音频转写", self._card)
+        transcribe_btn.setObjectName("TitleTranscribeBtn")
+        transcribe_btn.setFixedHeight(28)
+        transcribe_btn.setToolTip("打开独立实时英文音频转写窗口（支持视频/系统音频与麦克风录入）")
+        transcribe_btn.setIcon(create_waveform_icon(14, "#047857"))
+        transcribe_btn.setIconSize(QSize(14, 14))
+        transcribe_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        transcribe_btn.clicked.connect(self.transcription_requested.emit)
+        header.addWidget(transcribe_btn)
+
         chat_btn = QPushButton(" 英语对话", self._card)
         chat_btn.setObjectName("TitleChatBtn")
         chat_btn.setFixedHeight(28)
@@ -359,6 +393,16 @@ class MainInputPanel(QWidget):
         src_label.setObjectName("SectionLabel")
         src_header.addWidget(src_label)
         src_header.addStretch(1)
+
+        self._mic_btn = QPushButton(" 语音输入", self._card)
+        self._mic_btn.setObjectName("MicBtn")
+        self._mic_btn.setProperty("recording", False)
+        self._mic_btn.setIcon(create_mic_icon(12, "#1D4ED8"))
+        self._mic_btn.setIconSize(QSize(12, 12))
+        self._mic_btn.setToolTip("点击开始说英文，说完再次点击离线转写填入原文框")
+        self._mic_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._mic_btn.clicked.connect(self.mic_toggle_requested.emit)
+        src_header.addWidget(self._mic_btn)
 
         self._clear_btn = QPushButton("清空", self._card)
         self._clear_btn.setObjectName("CopyBtn")
@@ -769,6 +813,37 @@ class MainInputPanel(QWidget):
 
     def show_tts_status(self, message: str) -> None:
         self._status_label.setText(message)
+
+    def set_mic_state(self, state: str) -> None:
+        is_rec = state == "recording"
+        is_trans = state == "transcribing"
+        self._mic_btn.setProperty("recording", is_rec)
+        self._mic_btn.setEnabled(not is_trans)
+        if is_rec:
+            self._mic_btn.setIcon(create_stop_icon(10, "#DC2626"))
+            self._mic_btn.setText(" 停止录音")
+        elif is_trans:
+            self._mic_btn.setIcon(create_mic_icon(12, "#94A3B8"))
+            self._mic_btn.setText(" 转写中…")
+        else:
+            self._mic_btn.setIcon(create_mic_icon(12, "#1D4ED8"))
+            self._mic_btn.setText(" 语音输入")
+        self._mic_btn.style().unpolish(self._mic_btn)
+        self._mic_btn.style().polish(self._mic_btn)
+
+    def insert_transcribed_text(self, english_text: str) -> None:
+        cleaned = english_text.strip()
+        if not cleaned:
+            return
+        existing = self.source_input.toPlainText().strip()
+        combined = f"{existing} {cleaned}".strip() if existing else cleaned
+        self.source_input.setPlainText(combined)
+        cursor = self.source_input.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.source_input.setTextCursor(cursor)
+        self._sync_button_state()
+        self.source_input.setFocus()
+        self._status_label.setText("语音转写完成 · 可直接点击「翻译 Translate」或 Ctrl+Enter")
 
     def _trigger_speak(self) -> None:
         active_en = self._active_english_editor()

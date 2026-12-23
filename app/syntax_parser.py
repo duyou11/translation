@@ -192,14 +192,31 @@ class SpacySyntaxParser:
         return "\n".join(lines[:8])
 
     @classmethod
-    def extract_phrase_spans(cls, english_text: str) -> list[TextSpan]:
-        """Extract clickable English phrases (phrasal verbs, compound nouns) & content words offline via spaCy."""
+    def extract_phrase_spans(
+        cls,
+        english_text: str,
+        rare_words_only: bool = False,
+        rare_rank_threshold: int = 7500,
+    ) -> list[TextSpan]:
+        """Extract clickable English phrases (phrasal verbs, compound nouns) & content words offline via spaCy.
+
+        When rare_words_only=True (used in Live Transcription), high-frequency basic words are
+        omitted so only genuine phrases/collocations and less-common/unfamiliar vocabulary are underlined.
+        """
         if not english_text.strip():
             return []
 
         nlp = cls._get_nlp()
         if nlp is None:
             return []
+
+        def _effective_word_rank(token: Any) -> int:
+            if token.is_oov:
+                return 10**9
+            lemma_lex = nlp.vocab[token.lemma_.lower()]
+            r_surf = int(token.rank) if token.rank < 10**9 else 10**9
+            r_lem = int(lemma_lex.rank) if (not lemma_lex.is_oov and lemma_lex.rank < 10**9) else r_surf
+            return min(r_surf, r_lem)
 
         doc = nlp(english_text)
         candidates: list[tuple[int, int, str]] = []  # (start_char, end_char, kind)
@@ -230,6 +247,10 @@ class SpacySyntaxParser:
                 has_compound_or_propn = any(t.dep_ == "compound" or t.pos_ == "PROPN" for t in toks)
                 all_content = all(t.pos_ in ("NOUN", "PROPN", "ADJ") for t in toks)
                 if has_compound_or_propn or (len(toks) == 2 and all_content):
+                    # In rare_words_only mode, skip trivial everyday adj+noun pairs like "last week"
+                    if rare_words_only and not has_compound_or_propn:
+                        if max(_effective_word_rank(t) for t in toks) < 1200:
+                            continue
                     s_c = toks[0].idx
                     e_c = toks[-1].idx + len(toks[-1].text)
                     candidates.append((s_c, e_c, "phrase"))
@@ -243,6 +264,11 @@ class SpacySyntaxParser:
                 continue
             if tok.is_stop or len(tok.text) < 3 or not any(ch.isalpha() for ch in tok.text):
                 continue
+            if rare_words_only:
+                if len(tok.text) < 4:
+                    continue
+                if _effective_word_rank(tok) < rare_rank_threshold:
+                    continue
             candidates.append((tok.idx, tok.idx + len(tok.text), "word"))
             used_token_indices.add(tok.i)
 

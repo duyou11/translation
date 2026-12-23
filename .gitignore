@@ -5,6 +5,8 @@ config.json
 models/argos/*.argosmodel
 models/tts/*.onnx
 models/tts/*.bin
+models/asr/*
+!models/asr/README.txt
 
 # Python 编译缓存与本地临时文件
 __pycache__/

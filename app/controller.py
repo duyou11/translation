@@ -8,6 +8,7 @@ from PySide6.QtCore import QObject, QPoint, QThread
 from PySide6.QtGui import QAction, QActionGroup, QCursor
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
+from app.asr_engine import LiveTranscriptionSession, MicUtteranceRecorder
 from app.config import AppConfig, ConfigManager
 from app.os_monitor import (
     ClipboardExtractor,
@@ -34,6 +35,7 @@ from app.ui.lookup_popup import OfflineLookupPopup
 from app.ui.main_panel import MainInputPanel
 from app.ui.result_card import FloatingResultCard
 from app.ui.settings_dialog import SettingsDialog
+from app.ui.transcription_window import TranscriptionWindow
 
 
 class AppController(QObject):
@@ -53,6 +55,7 @@ class AppController(QObject):
         self._lookup_popup: Optional[OfflineLookupPopup] = None
         self._settings_dialog: Optional[SettingsDialog] = None
         self._chat_window: Optional[EnglishChatWindow] = None
+        self._transcription_window: Optional[TranscriptionWindow] = None
 
         # OS monitors (settle_delay=0.02s since capture now runs ONLY on explicit click of the float button)
         self.clipboard_extractor = ClipboardExtractor(settle_delay=0.02, copy_wait=0.09)
@@ -66,6 +69,7 @@ class AppController(QObject):
         # Selection state
         self._capture_seq = 0
         self._drag_started_inside_app = False
+        self._drag_started_in_transcript = False
         self._drag_started_in_excluded_app = False
         self._drag_started_modifier = False
         self._drag_started_hwnd = 0
@@ -73,6 +77,7 @@ class AppController(QObject):
         self._drag_started_raw_pos: tuple[int, int] = (0, 0)
         self._pending_direction = "auto"
         self._pending_anchor = QPoint()
+        self._pending_direct_selection = ""
 
         # Track active QThreads to avoid premature GC while running
         self._panel_worker: Optional[TranslationWorker] = None
@@ -87,10 +92,13 @@ class AppController(QObject):
         self._chat_draft_worker: Optional[TranslationWorker] = None
         self._chat_bubble_trans_workers: dict[int, TranslationWorker] = {}
         self._chat_seg_workers: dict[int, PhraseSegmentationWorker] = {}
+        self._transcribe_seg_workers: set[PhraseSegmentationWorker] = set()
         self._retired_threads: set[QThread] = set()
 
-        # Offline Kokoro-82M TTS playback manager
+        # Offline Kokoro-82M TTS playback manager & shared faster-whisper ASR managers
         self.tts_player = TTSPlayer(self)
+        self.live_asr = LiveTranscriptionSession(self)
+        self.mic_recorder = MicUtteranceRecorder(self)
 
         # System tray
         self._mode_actions: dict[str, QAction] = {}
@@ -188,11 +196,24 @@ class AppController(QObject):
         self.main_panel.idiom_speak_requested.connect(lambda txt: self._speak_tts_once("idiom", txt))
         self.main_panel.settings_requested.connect(self.open_settings)
         self.main_panel.chat_requested.connect(self.open_chat_window)
+        self.main_panel.transcription_requested.connect(self.open_transcription_window)
+        self.main_panel.mic_toggle_requested.connect(lambda: self._toggle_mic_recording("panel"))
 
         self.tts_player.playback_loading.connect(lambda oid: self._sync_tts_state(oid, "loading"))
         self.tts_player.playback_started.connect(lambda oid: self._sync_tts_state(oid, "playing"))
         self.tts_player.playback_finished.connect(lambda oid: self._sync_tts_state(oid, "idle"))
         self.tts_player.playback_error.connect(self._on_tts_error)
+
+        self.live_asr.caption_received.connect(self._on_live_asr_caption)
+        self.live_asr.status_changed.connect(self._on_live_asr_status)
+        self.live_asr.level_changed.connect(self._on_live_asr_level)
+        self.live_asr.running_changed.connect(self._on_live_asr_running)
+        self.live_asr.error_occurred.connect(self._on_live_asr_error)
+
+        self.mic_recorder.state_changed.connect(self._on_mic_state_changed)
+        self.mic_recorder.status_changed.connect(self._on_mic_status_changed)
+        self.mic_recorder.transcription_ready.connect(self._on_mic_transcription_ready)
+        self.mic_recorder.error_occurred.connect(self._on_mic_error)
 
     def _on_tray_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
         if reason in (
@@ -222,6 +243,7 @@ class AppController(QObject):
             self._lookup_popup,
             self._settings_dialog,
             self._chat_window,
+            self._transcription_window,
             self._app.activePopupWidget(),
         ]
         for win in own_windows:
@@ -252,6 +274,10 @@ class AppController(QObject):
 
     def _on_global_mouse_pressed(self, raw_x: int, raw_y: int) -> None:
         cursor_pos = QCursor.pos()
+        self._drag_started_in_transcript = (
+            self._transcription_window is not None
+            and self._transcription_window.is_point_in_transcript_area(cursor_pos)
+        )
         self._drag_started_inside_app = self._is_point_in_own_window(cursor_pos)
         self._drag_started_modifier = is_modifier_key_pressed()
         self._drag_started_raw_pos = (raw_x, raw_y)
@@ -276,6 +302,7 @@ class AppController(QObject):
         # Clicking outside the float button dismisses it immediately
         if self.float_button.isVisible() and not self.float_button.frameGeometry().contains(cursor_pos):
             self.float_button.dismiss()
+            self._pending_direct_selection = ""
             self._capture_seq += 1
 
         # Clicking outside the result card (and not inside its lookup popup or context menu) destroys it
@@ -292,6 +319,7 @@ class AppController(QObject):
         """Show the non-focus-stealing capsule WITHOUT sending Ctrl+C or touching the clipboard!"""
         cursor_pos = QCursor.pos()
         started_inside = self._drag_started_inside_app
+        started_in_transcript = self._drag_started_in_transcript
         started_excluded = self._drag_started_in_excluded_app
         started_modifier = self._drag_started_modifier
         started_hwnd = self._drag_started_hwnd
@@ -299,8 +327,19 @@ class AppController(QObject):
         started_pos = self._drag_started_raw_pos
 
         self._drag_started_inside_app = False
+        self._drag_started_in_transcript = False
         self._drag_started_in_excluded_app = False
         self._drag_started_modifier = False
+
+        # Direct selection inside TranscriptionWindow's continuous text -> pop up floating [译 | >]
+        if started_in_transcript and self._transcription_window is not None:
+            if not started_modifier and not is_modifier_key_pressed():
+                selected = self._transcription_window.transcript_edit.selected_clean_text()
+                if selected:
+                    self._pending_direct_selection = selected
+                    self._pending_anchor = cursor_pos
+                    self.float_button.show_near_cursor(cursor_pos)
+            return
 
         if (
             started_inside
@@ -320,11 +359,18 @@ class AppController(QObject):
             return
 
         # Zero keyboard/clipboard side effects on drag release: user's native Ctrl+C & selection stay 100% intact!
+        self._pending_direct_selection = ""
         self._pending_anchor = cursor_pos
         self.float_button.show_near_cursor(cursor_pos)
 
     def _on_float_button_clicked(self, direction: str = "auto") -> None:
-        """Only NOW (on explicit click of '译') send Ctrl+C to the still-focused external window."""
+        """Only NOW (on explicit click of '译') capture selection (directly for transcript, Ctrl+C for external apps)."""
+        direct_text = self._pending_direct_selection.strip()
+        self._pending_direct_selection = ""
+        if direct_text:
+            self._open_card_and_translate(direct_text, direction, self._pending_anchor)
+            return
+
         self._capture_seq += 1
         req_id = self._capture_seq
         self._pending_direction = direction
@@ -903,6 +949,7 @@ class AppController(QObject):
             win.stop_generation_requested.connect(self._stop_chat_generation)
             win.bubble_translate_requested.connect(self._start_chat_bubble_translation)
             win.draft_translate_requested.connect(self._start_chat_draft_translation)
+            win.mic_toggle_requested.connect(lambda: self._toggle_mic_recording("chat"))
             win.analysis_requested.connect(self._start_chat_analysis)
             win.analysis_cancelled.connect(self._cancel_chat_analysis_worker)
             win.offline_lookup_requested.connect(self._start_offline_lookup)
@@ -1203,6 +1250,136 @@ class AppController(QObject):
                 pass
 
     # ------------------------------------------------------------------
+    # Path 5: Shared Offline ASR (Continuous Live Transcription + Push-to-Talk Mic Input)
+    # ------------------------------------------------------------------
+    def open_transcription_window(self) -> None:
+        if self._transcription_window is None:
+            win = TranscriptionWindow()
+            win.start_requested.connect(self._start_live_transcription)
+            win.stop_requested.connect(self._stop_live_transcription)
+            win.chunk_finalized.connect(self._start_transcribe_chunk_segmentation)
+            win.word_lookup_requested.connect(
+                lambda snippet, kind, sent_ctx, anchor: self._start_offline_lookup(
+                    snippet, kind, sent_ctx, "", anchor
+                )
+            )
+            self._transcription_window = win
+
+        self._transcription_window.show_and_focus()
+
+    def _start_live_transcription(self, source_kind: str) -> None:
+        # Avoid two microphone streams fighting over PortAudio simultaneously
+        if source_kind == "mic":
+            self.tts_player.stop()
+            if self.mic_recorder.is_recording:
+                self.mic_recorder.cancel()
+        self.live_asr.start(self.config_manager.config, source_kind=source_kind)
+
+    def _stop_live_transcription(self) -> None:
+        self.live_asr.stop()
+
+    def _on_live_asr_caption(self, text: str, is_final: bool, meta: dict) -> None:
+        if self._transcription_window is not None:
+            self._transcription_window.handle_caption(text, is_final, meta)
+
+    def _on_live_asr_status(self, message: str) -> None:
+        if self._transcription_window is not None:
+            self._transcription_window.update_status(message)
+
+    def _on_live_asr_level(self, rms: float, vad_prob: float) -> None:
+        if self._transcription_window is not None:
+            self._transcription_window.update_level(rms, vad_prob)
+
+    def _on_live_asr_running(self, running: bool) -> None:
+        if self._transcription_window is not None:
+            self._transcription_window.set_running_state(running)
+
+    def _on_live_asr_error(self, message: str) -> None:
+        if self._transcription_window is not None:
+            self._transcription_window.update_status(f"转写异常：{message.splitlines()[0]}")
+
+    def _start_transcribe_chunk_segmentation(
+        self, chunk_text: str, insert_offset: int, expected_min_len: int
+    ) -> None:
+        if not chunk_text.strip() or not is_primarily_english(chunk_text):
+            return
+        # Pure-offline millisecond spaCy underlining: keep only phrases & less-common vocabulary
+        seg_worker = PhraseSegmentationWorker(
+            translated_text=chunk_text,
+            effective_mode="argos",
+            config=self.config_manager.config,
+            rare_words_only=True,
+            parent=self,
+        )
+        self._transcribe_seg_workers.add(seg_worker)
+        seg_worker.spans_ready.connect(
+            lambda spans, w=seg_worker, off=insert_offset, mlen=expected_min_len: self._on_transcribe_spans_ready(
+                w, spans, off, mlen
+            )
+        )
+        self._track_thread(seg_worker)
+        seg_worker.start()
+
+    def _on_transcribe_spans_ready(
+        self,
+        worker: PhraseSegmentationWorker,
+        spans: list,
+        insert_offset: int,
+        expected_min_len: int,
+    ) -> None:
+        self._transcribe_seg_workers.discard(worker)
+        if self._transcription_window is not None and spans:
+            self._transcription_window.append_chunk_spans(spans, insert_offset, expected_min_len)
+
+    # ---- Path B: Push-to-Talk Microphone Voice Input (Chat & Main Panel) ----
+    def _toggle_mic_recording(self, owner_id: str) -> None:
+        # Stop active TTS playback immediately to avoid speaker echo bleeding into the mic
+        self.tts_player.stop()
+        # Pause live mic stream in TranscriptionWindow if active
+        if self.live_asr.is_running and self.live_asr.source_kind == "mic":
+            self.live_asr.stop()
+        self.mic_recorder.toggle_recording(owner_id, self.config_manager.config)
+
+    def _on_mic_state_changed(self, owner_id: str, state: str) -> None:
+        if owner_id == "panel":
+            self.main_panel.set_mic_state(state)
+        elif owner_id == "chat" and self._chat_window is not None:
+            self._chat_window.set_mic_state(state)
+
+    def _on_mic_status_changed(self, owner_id: str, message: str) -> None:
+        if owner_id == "panel":
+            self.main_panel.show_tts_status(message)
+        elif owner_id == "chat" and self._chat_window is not None:
+            self._chat_window.show_status_message(message)
+
+    def _on_mic_transcription_ready(self, owner_id: str, english_text: str) -> None:
+        if owner_id == "panel":
+            self.main_panel.insert_transcribed_text(english_text)
+        elif owner_id == "chat" and self._chat_window is not None:
+            self._chat_window.insert_transcribed_text(english_text)
+
+    def _on_mic_error(self, owner_id: str, message: str) -> None:
+        first_line = message.splitlines()[0] if message else "语音录入失败"
+        if owner_id == "panel":
+            self.main_panel.show_tts_status(first_line)
+        elif owner_id == "chat" and self._chat_window is not None:
+            self._chat_window.show_status_message(first_line)
+
+    def _shutdown_transcription_window(self) -> None:
+        self.live_asr.stop()
+        self.mic_recorder.shutdown()
+        for w in list(self._transcribe_seg_workers):
+            w.cancel()
+        self._transcribe_seg_workers.clear()
+        if self._transcription_window is not None:
+            win = self._transcription_window
+            self._transcription_window = None
+            try:
+                win.prepare_for_app_exit()
+            except RuntimeError:
+                pass
+
+    # ------------------------------------------------------------------
     # Thread lifecycle & shutdown
     # ------------------------------------------------------------------
     def _track_thread(self, thread: QThread) -> None:
@@ -1221,6 +1398,7 @@ class AppController(QObject):
         self._close_lookup_popup()
         self._close_result_card()
         self._shutdown_chat_window()
+        self._shutdown_transcription_window()
 
         if self._panel_worker is not None:
             self._panel_worker.cancel()

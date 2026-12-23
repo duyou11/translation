@@ -136,12 +136,16 @@ class SelectableOutputEdit(QTextEdit):
         self._hovered_span: TextSpan | None = None
         self._press_pos: QPoint | None = None
         self._ai_analysis_enabled = True
+        self._show_ai_analysis_menu = True
         self._offline_lookup_enabled = True
         self._applying_spans = False
         self._has_applied_formatting = False
         self._span_block_bg: QColor | None = QColor("#F3F7FD")
 
         self.selectionChanged.connect(self._on_selection_changed)
+
+    def set_analysis_menu_visible(self, visible: bool) -> None:
+        self._show_ai_analysis_menu = bool(visible)
 
     def set_span_block_background(self, color: QColor | str | None) -> None:
         """Override or disable (None) the paragraph tint applied alongside word/phrase underlines."""
@@ -373,18 +377,19 @@ class SelectableOutputEdit(QTextEdit):
 
                 # Sentence / clause selection -> AI sentence grammar analysis
                 if is_clause_or_sentence_selection(selected):
-                    ai_label = (
-                        f"✨ AI 句段解析「{preview}」"
-                        if self._ai_analysis_enabled
-                        else "✨ AI 句段解析（方案 A 不可用）"
-                    )
-                    ai_action = menu.addAction(ai_label)
-                    ai_action.setEnabled(self._ai_analysis_enabled)
-                    if self._ai_analysis_enabled:
-                        ai_action.triggered.connect(lambda _c=False, t=selected: self.analyze_requested.emit(t))
-                    inserted.append(ai_action)
+                    if self._show_ai_analysis_menu:
+                        ai_label = (
+                            f"✨ AI 句段解析「{preview}」"
+                            if self._ai_analysis_enabled
+                            else "✨ AI 句段解析（方案 A 不可用）"
+                        )
+                        ai_action = menu.addAction(ai_label)
+                        ai_action.setEnabled(self._ai_analysis_enabled)
+                        if self._ai_analysis_enabled:
+                            ai_action.triggered.connect(lambda _c=False, t=selected: self.analyze_requested.emit(t))
+                        inserted.append(ai_action)
                 else:
-                    # Short word / phrase selection -> offline dictionary lookup + whole-sentence AI analysis
+                    # Short word / phrase selection -> offline dictionary lookup + optional whole-sentence analysis
                     kind = "phrase" if " " in selected else "word"
                     lookup_label = (
                         f"📖 离线词典查词「{preview}」"
@@ -400,7 +405,7 @@ class SelectableOutputEdit(QTextEdit):
                         )
                     inserted.append(lookup_action)
 
-                    if full_text:
+                    if full_text and self._show_ai_analysis_menu:
                         whole_label = (
                             "✨ AI 句段解析整段英文"
                             if self._ai_analysis_enabled
@@ -411,7 +416,7 @@ class SelectableOutputEdit(QTextEdit):
                         if self._ai_analysis_enabled:
                             whole_action.triggered.connect(lambda _c=False, t=full_text: self.analyze_requested.emit(t))
                         inserted.append(whole_action)
-            else:
+            elif self._show_ai_analysis_menu:
                 ai_label = (
                     "✨ AI 句段解析整段英文"
                     if self._ai_analysis_enabled

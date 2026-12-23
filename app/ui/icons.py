@@ -243,3 +243,64 @@ def create_chat_icon(size: int = 16, color: str = "#1D4ED8") -> QIcon:
 
     painter.end()
     return QIcon(pixmap)
+
+
+def create_mic_icon(size: int = 15, color: str = "#1D4ED8") -> QIcon:
+    """Crisp microphone icon for voice input & dictation."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    c = QColor(color)
+    pen = QPen(c, 1.45, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(c)
+
+    # Capsule head
+    cap_w = size * 0.28
+    cap_h = size * 0.44
+    cap_x = (size - cap_w) / 2.0
+    cap_y = size * 0.13
+    painter.drawRoundedRect(QRectF(cap_x, cap_y, cap_w, cap_h), cap_w / 2.0, cap_w / 2.0)
+
+    # U-shaped cradle arc
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    arc_rect = QRectF(size * 0.23, size * 0.28, size * 0.54, size * 0.44)
+    painter.drawArc(arc_rect, 180 * 16, 180 * 16)
+
+    # Stand stem & base
+    cx = size / 2.0
+    painter.drawLine(QPointF(cx, size * 0.72), QPointF(cx, size * 0.87))
+    painter.drawLine(QPointF(size * 0.34, size * 0.87), QPointF(size * 0.66, size * 0.87))
+
+    painter.end()
+    return QIcon(pixmap)
+
+
+def create_waveform_icon(size: int = 16, color: str = "#047857") -> QIcon:
+    """Crisp audio waveform icon for live audio transcription."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    c = QColor(color)
+    pen = QPen(c, max(1.6, size * 0.11), Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap)
+    painter.setPen(pen)
+
+    bars = (
+        (0.18, 0.36, 0.64),
+        (0.34, 0.22, 0.78),
+        (0.50, 0.14, 0.86),
+        (0.66, 0.26, 0.74),
+        (0.82, 0.38, 0.62),
+    )
+    for fx, y1, y2 in bars:
+        x = size * fx
+        painter.drawLine(QPointF(x, size * y1), QPointF(x, size * y2))
+
+    painter.end()
+    return QIcon(pixmap)

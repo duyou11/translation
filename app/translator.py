@@ -752,12 +752,14 @@ class PhraseSegmentationWorker(QThread):
         translated_text: str,
         effective_mode: str,
         config: AppConfig,
+        rare_words_only: bool = False,
         parent=None,
     ) -> None:
         super().__init__(parent)
         self._translated_text = translated_text
         self._effective_mode = effective_mode
         self._config = config
+        self._rare_words_only = rare_words_only
         self._cancelled = False
 
     def cancel(self) -> None:
@@ -770,10 +772,13 @@ class PhraseSegmentationWorker(QThread):
                 self.spans_ready.emit([])
             return
 
-        # Scheme A (Argos): fast pure-offline spaCy phrase/word segmentation (zero LLM required)
-        if self._effective_mode == "argos":
-            spans = SpacySyntaxParser.extract_phrase_spans(self._translated_text)
-            if not spans:
+        # Scheme A (Argos) or rare-words-only mode: fast pure-offline spaCy segmentation (zero LLM required)
+        if self._effective_mode == "argos" or self._rare_words_only:
+            spans = SpacySyntaxParser.extract_phrase_spans(
+                self._translated_text,
+                rare_words_only=self._rare_words_only,
+            )
+            if not spans and not self._rare_words_only:
                 spans = fallback_extract_english_spans(self._translated_text)
             if not self._cancelled:
                 self.spans_ready.emit(spans)

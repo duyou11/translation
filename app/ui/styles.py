@@ -196,6 +196,52 @@ QPushButton#TitleChatBtn:hover {{
 QPushButton#TitleChatBtn:pressed {{
     background-color: #BFDBFE;
 }}
+QPushButton#TitleTranscribeBtn {{
+    background-color: #ECFDF5;
+    color: #047857;
+    border: 1px solid #A7F3D0;
+    border-radius: 8px;
+    font-size: 11.5px;
+    font-weight: 600;
+    font-family: {FONT_FAMILY};
+    padding: 3px 9px;
+}}
+QPushButton#TitleTranscribeBtn:hover {{
+    background-color: #D1FAE5;
+    border-color: #6EE7B7;
+    color: #065F46;
+}}
+QPushButton#TitleTranscribeBtn:pressed {{
+    background-color: #A7F3D0;
+}}
+QPushButton#MicBtn {{
+    background-color: #FFFFFF;
+    color: #1D4ED8;
+    border: 1px solid #BFDBFE;
+    border-radius: 7px;
+    font-size: 11px;
+    font-weight: 600;
+    font-family: {FONT_FAMILY};
+    padding: 3px 9px;
+}}
+QPushButton#MicBtn:hover {{
+    background-color: #EFF6FF;
+    border-color: #60A5FA;
+}}
+QPushButton#MicBtn[recording="true"] {{
+    background-color: #FEE2E2;
+    color: #DC2626;
+    border: 1px solid #FCA5A5;
+}}
+QPushButton#MicBtn[recording="true"]:hover {{
+    background-color: #FECACA;
+    border-color: #F87171;
+}}
+QPushButton#MicBtn:disabled {{
+    color: #94A3B8;
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+}}
 QPushButton#TitleIconBtn {{
     background-color: transparent;
     border: none;
@@ -1154,6 +1200,34 @@ QPushButton#DraftTranslateBtn:disabled {{
     border-color: #E2E8F0;
     background-color: #F8FAFC;
 }}
+QPushButton#ChatMicBtn {{
+    background-color: #FFFFFF;
+    color: #047857;
+    border: 1px solid #A7F3D0;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: {FONT_FAMILY};
+    padding: 5px 10px;
+}}
+QPushButton#ChatMicBtn:hover {{
+    background-color: #ECFDF5;
+    border-color: #6EE7B7;
+}}
+QPushButton#ChatMicBtn[recording="true"] {{
+    background-color: #FEE2E2;
+    color: #DC2626;
+    border: 1px solid #FCA5A5;
+}}
+QPushButton#ChatMicBtn[recording="true"]:hover {{
+    background-color: #FECACA;
+    border-color: #F87171;
+}}
+QPushButton#ChatMicBtn:disabled {{
+    color: #94A3B8;
+    background-color: #F8FAFC;
+    border-color: #E2E8F0;
+}}
 
 QPushButton#AnalyzePillBtn {{
     background-color: #EFF6FF;
@@ -1218,6 +1292,167 @@ QSplitter::handle:vertical {{
 }}
 QSplitter::handle:vertical:hover {{
     background-color: #93C5FD;
+}}
+
+QScrollBar:vertical {{
+    background: transparent;
+    width: 7px;
+    margin: 2px 0px;
+}}
+QScrollBar::handle:vertical {{
+    background: #CBD5E1;
+    border-radius: 3px;
+    min-height: 24px;
+}}
+QScrollBar::handle:vertical:hover {{
+    background: #94A3B8;
+}}
+QScrollBar::add-line:vertical, QScrollBar::sub-line:vertical {{
+    height: 0px;
+}}
+"""
+
+
+TRANSCRIPTION_WINDOW_QSS = f"""
+QWidget#TranscribeCard {{
+    background-color: #FFFFFF;
+    border: 1px solid #CBD5E1;
+    border-radius: 14px;
+    font-family: {FONT_FAMILY};
+}}
+QWidget#TranscribeCard[maximized="true"] {{
+    border: none;
+    border-radius: 0px;
+}}
+
+QLabel#TranscribeTitle {{
+    color: #0F172A;
+    font-size: 14px;
+    font-weight: 600;
+    font-family: {FONT_FAMILY};
+}}
+QLabel#TranscribeBadge {{
+    color: #047857;
+    background-color: #ECFDF5;
+    border: 1px solid #A7F3D0;
+    border-radius: 9px;
+    padding: 2px 9px;
+    font-size: 11px;
+    font-weight: 600;
+}}
+QLabel#TranscribeBadge[live="true"] {{
+    color: #B91C1C;
+    background-color: #FEF2F2;
+    border: 1px solid #FECACA;
+}}
+
+QPushButton#TitleIconBtn {{
+    background-color: transparent;
+    border: none;
+    border-radius: 7px;
+    color: #64748B;
+    font-size: 14px;
+    font-weight: 600;
+}}
+QPushButton#TitleIconBtn:hover {{
+    background-color: #F1F5F9;
+    color: #0F172A;
+}}
+QPushButton#TitleCloseBtn {{
+    background-color: transparent;
+    border: none;
+    border-radius: 7px;
+    color: #64748B;
+    font-size: 15px;
+    font-weight: 600;
+}}
+QPushButton#TitleCloseBtn:hover {{
+    background-color: #FEE2E2;
+    color: #DC2626;
+}}
+
+QFrame#ControlBarFrame {{
+    background-color: #F8FAFC;
+    border: 1px solid #E2E8F0;
+    border-radius: 10px;
+}}
+QPushButton#SourceToggleBtn {{
+    background-color: #FFFFFF;
+    color: #475569;
+    border: 1px solid #CBD5E1;
+    border-radius: 7px;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: {FONT_FAMILY};
+    padding: 4px 11px;
+}}
+QPushButton#SourceToggleBtn:hover {{
+    background-color: #F1F5F9;
+    color: #0F172A;
+}}
+QPushButton#SourceToggleBtn[selected="true"] {{
+    background-color: #EFF6FF;
+    color: #1D4ED8;
+    border: 1.5px solid #60A5FA;
+}}
+
+QPushButton#StartListenBtn {{
+    background-color: #059669;
+    color: #FFFFFF;
+    border: none;
+    border-radius: 8px;
+    font-size: 12px;
+    font-weight: 600;
+    font-family: {FONT_FAMILY};
+    padding: 5px 14px;
+}}
+QPushButton#StartListenBtn:hover {{
+    background-color: #047857;
+}}
+QPushButton#StartListenBtn[running="true"] {{
+    background-color: #DC2626;
+}}
+QPushButton#StartListenBtn[running="true"]:hover {{
+    background-color: #B91C1C;
+}}
+
+QPushButton#ToolPillBtn {{
+    background-color: #FFFFFF;
+    color: #475569;
+    border: 1px solid #CBD5E1;
+    border-radius: 7px;
+    font-size: 11.5px;
+    font-weight: 500;
+    font-family: {FONT_FAMILY};
+    padding: 4px 9px;
+}}
+QPushButton#ToolPillBtn:hover {{
+    background-color: #EFF6FF;
+    color: #1D4ED8;
+    border-color: #93C5FD;
+}}
+QPushButton#ToolPillBtn[active="true"] {{
+    background-color: #EFF6FF;
+    color: #1D4ED8;
+    border-color: #60A5FA;
+    font-weight: 600;
+}}
+
+QTextEdit#ContinuousTranscript {{
+    background-color: #FFFFFF;
+    border: 1px solid #E2E8F0;
+    border-radius: 11px;
+    color: #0F172A;
+    font-size: 13px;
+    font-family: {FONT_FAMILY};
+    padding: 9px 12px;
+    selection-background-color: #BFDBFE;
+    selection-color: #0F172A;
+}}
+
+QLabel#TranscribeStatusHint {{
+    color: #64748B;
+    font-size: 11px;
 }}
 
 QScrollBar:vertical {{

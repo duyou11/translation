@@ -27,8 +27,9 @@ translation/
 └── app/
     ├── asr_engine.py                    # 共享离线 ASR 引擎（faster-whisper + Silero VAD ONNX + PyAudioWPatch 双路径采集）
     ├── config.py                        # AppConfig 数据结构与 config.json 原子读写（含翻译、离线、TTS 与 ASR 配置）
-    ├── controller.py                    # 核心调度中心：串联 OS 钩子、托盘菜单、全部窗口（含对话窗）、TTS 播放与 QThread 线程
-    ├── os_monitor.py                    # pynput 全局鼠标监听、点击时按需无损剪贴板保护、UIPI 管理员窗口检测、截图/独立终端/WSL 排除与全局热键
+    ├── controller.py                    # 核心调度中心：串联 OS 钩子、托盘菜单、全部窗口（含对话窗/转写窗/截屏蒙版）、OCR/TTS/ASR 与 QThread 线程
+    ├── ocr_engine.py                    # 本地轻量 RapidOCR (PP-OCRv4 ONNX) 懒加载引擎、自适应边缘补白/BGR 预处理与断行智能重组
+    ├── os_monitor.py                    # pynput 全局鼠标监听、按需无损剪贴板保护、UIPI 检测、终端排除与 Windows 原生 RegisterHotKey 全局热键
     ├── offline_engine.py                # Argos 懒加载与 Stanza 纯离线补丁、词组区间对齐器、长难句/习语 JSON 解析器
     ├── syntax_parser.py                 # 基于本地 spaCy (en_core_web_md) 的英文依存树短语归并解析器、倒装拆分与离线词组提取
     ├── translator.py                    # 方向检测、防复读 Prompt、共享纯 LLM 防漏中文校对及翻译/解析/查词/纯英语对话 ChatWorker
@@ -46,6 +47,7 @@ translation/
         ├── output_edit.py               # 通用可交互文本框（智能自动滚屏、可配底色词组下划线）与三段式句段解析抽屉 AnalysisDrawer
         ├── syntax_view.py               # 彩色下划线句法结构图自定义绘制画布（SyntaxDiagramCanvas）与修饰说明气泡
         ├── lookup_popup.py              # 单击下划线弹出的五栏结构化离线词典卡片（支持朗读与 8 方向缩放）
+        ├── snip_overlay.py              # 主面板按需触发的全屏冻结框选截屏蒙版（供本地 RapidOCR 识图）
         └── settings_dialog.py           # 紧凑下拉式设置窗口（三引擎配置、连通性测试、Ollama 模型刷新、Kokoro 声线语速试听）
 ```
 

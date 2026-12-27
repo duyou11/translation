@@ -304,3 +304,77 @@ def create_waveform_icon(size: int = 16, color: str = "#047857") -> QIcon:
 
     painter.end()
     return QIcon(pixmap)
+
+
+def create_image_icon(size: int = 15, color: str = "#1D4ED8") -> QIcon:
+    """Crisp picture/OCR icon for uploading or pasting an image."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    c = QColor(color)
+    pen = QPen(c, 1.4, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+
+    frame = QRectF(size * 0.13, size * 0.17, size * 0.74, size * 0.66)
+    painter.drawRoundedRect(frame, 2.2, 2.2)
+
+    # Sun dot
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(c)
+    painter.drawEllipse(QPointF(size * 0.34, size * 0.37), size * 0.08, size * 0.08)
+
+    # Mountain ridge
+    painter.setPen(pen)
+    painter.setBrush(Qt.BrushStyle.NoBrush)
+    ridge = QPainterPath()
+    ridge.moveTo(size * 0.18, size * 0.74)
+    ridge.lineTo(size * 0.44, size * 0.49)
+    ridge.lineTo(size * 0.60, size * 0.64)
+    ridge.lineTo(size * 0.72, size * 0.52)
+    ridge.lineTo(size * 0.84, size * 0.74)
+    painter.drawPath(ridge)
+
+    painter.end()
+    return QIcon(pixmap)
+
+
+def create_snip_icon(size: int = 15, color: str = "#475569") -> QIcon:
+    """Crisp corner-crop viewfinder icon for screen snip OCR."""
+    pixmap = QPixmap(size, size)
+    pixmap.fill(Qt.GlobalColor.transparent)
+
+    painter = QPainter(pixmap)
+    painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+
+    c = QColor(color)
+    pen = QPen(c, 1.5, Qt.PenStyle.SolidLine, Qt.PenCapStyle.RoundCap, Qt.PenJoinStyle.RoundJoin)
+    painter.setPen(pen)
+
+    p1 = size * 0.16
+    p2 = size * 0.84
+    arm = size * 0.22
+    # 4 corner brackets
+    corners = (
+        ((p1, p1 + arm), (p1, p1), (p1 + arm, p1)),
+        ((p2 - arm, p1), (p2, p1), (p2, p1 + arm)),
+        ((p1, p2 - arm), (p1, p2), (p1 + arm, p2)),
+        ((p2 - arm, p2), (p2, p2), (p2, p2 - arm)),
+    )
+    for a, b, d in corners:
+        path = QPainterPath()
+        path.moveTo(*a)
+        path.lineTo(*b)
+        path.lineTo(*d)
+        painter.drawPath(path)
+
+    # Center dot
+    painter.setPen(Qt.PenStyle.NoPen)
+    painter.setBrush(c)
+    painter.drawEllipse(QPointF(size * 0.5, size * 0.5), size * 0.08, size * 0.08)
+
+    painter.end()
+    return QIcon(pixmap)

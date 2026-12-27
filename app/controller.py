@@ -4,12 +4,13 @@ from __future__ import annotations
 
 from typing import Optional
 
-from PySide6.QtCore import QObject, QPoint, QThread
-from PySide6.QtGui import QAction, QActionGroup, QCursor
+from PySide6.QtCore import QObject, QPoint, QThread, QTimer
+from PySide6.QtGui import QAction, QActionGroup, QCursor, QImage
 from PySide6.QtWidgets import QApplication, QMenu, QSystemTrayIcon
 
 from app.asr_engine import LiveTranscriptionSession, MicUtteranceRecorder
 from app.config import AppConfig, ConfigManager
+from app.ocr_engine import OCRWorker, qimage_to_png_bytes
 from app.os_monitor import (
     ClipboardExtractor,
     GlobalHotkeyManager,
@@ -35,6 +36,7 @@ from app.ui.lookup_popup import OfflineLookupPopup
 from app.ui.main_panel import MainInputPanel
 from app.ui.result_card import FloatingResultCard
 from app.ui.settings_dialog import SettingsDialog
+from app.ui.snip_overlay import ScreenSnipOverlay
 from app.ui.transcription_window import TranscriptionWindow
 
 
@@ -56,6 +58,7 @@ class AppController(QObject):
         self._settings_dialog: Optional[SettingsDialog] = None
         self._chat_window: Optional[EnglishChatWindow] = None
         self._transcription_window: Optional[TranscriptionWindow] = None
+        self._snip_overlay: Optional[ScreenSnipOverlay] = None
 
         # OS monitors (settle_delay=0.02s since capture now runs ONLY on explicit click of the float button)
         self.clipboard_extractor = ClipboardExtractor(settle_delay=0.02, copy_wait=0.09)
@@ -81,6 +84,7 @@ class AppController(QObject):
 
         # Track active QThreads to avoid premature GC while running
         self._panel_worker: Optional[TranslationWorker] = None
+        self._panel_ocr_worker: Optional[OCRWorker] = None
         self._panel_analysis_worker: Optional[AnalysisWorker] = None
         self._panel_seg_worker: Optional[PhraseSegmentationWorker] = None
         self._card_worker: Optional[TranslationWorker] = None
@@ -198,6 +202,9 @@ class AppController(QObject):
         self.main_panel.chat_requested.connect(self.open_chat_window)
         self.main_panel.transcription_requested.connect(self.open_transcription_window)
         self.main_panel.mic_toggle_requested.connect(lambda: self._toggle_mic_recording("panel"))
+        self.main_panel.ocr_image_requested.connect(self._start_panel_ocr_bytes)
+        self.main_panel.ocr_file_requested.connect(self._start_panel_ocr_file)
+        self.main_panel.screen_snip_requested.connect(self._start_panel_screen_snip)
 
         self.tts_player.playback_loading.connect(lambda oid: self._sync_tts_state(oid, "loading"))
         self.tts_player.playback_started.connect(lambda oid: self._sync_tts_state(oid, "playing"))
@@ -244,6 +251,7 @@ class AppController(QObject):
             self._settings_dialog,
             self._chat_window,
             self._transcription_window,
+            self._snip_overlay,
             self._app.activePopupWidget(),
         ]
         for win in own_windows:
@@ -605,6 +613,13 @@ class AppController(QObject):
     # Path 2: Main Input Panel streaming translation & analysis
     # ------------------------------------------------------------------
     def _start_panel_translation(self, text: str, direction: str = "auto") -> None:
+        self._cancel_panel_ocr_worker()
+        if self._snip_overlay is not None:
+            try:
+                self._snip_overlay.close()
+            except RuntimeError:
+                pass
+            self._snip_overlay = None
         if self._panel_worker is not None:
             self._panel_worker.cancel()
             self._panel_worker = None
@@ -662,6 +677,81 @@ class AppController(QObject):
         if worker is self._panel_worker:
             self.main_panel.show_error(message)
             self._panel_worker = None
+
+    # ---- Offline Local OCR (RapidOCR ONNX: Paste / Drop / Pick / Screen Snip) ----
+    def _cancel_panel_ocr_worker(self) -> None:
+        if self._panel_ocr_worker is not None:
+            self._panel_ocr_worker.cancel()
+            self._panel_ocr_worker = None
+
+    def _start_panel_screen_snip(self) -> None:
+        self.float_button.dismiss()
+        self._close_lookup_popup()
+        self._close_result_card()
+        if self._snip_overlay is not None:
+            try:
+                self._snip_overlay.close()
+            except RuntimeError:
+                pass
+            self._snip_overlay = None
+
+        self.main_panel.hide()
+        QTimer.singleShot(140, self._launch_snip_overlay)
+
+    def _launch_snip_overlay(self) -> None:
+        overlay = ScreenSnipOverlay()
+        overlay.region_captured.connect(self._on_snip_region_captured)
+        overlay.cancelled.connect(self._on_snip_cancelled)
+        self._snip_overlay = overlay
+        overlay.start_snip()
+
+    def _on_snip_region_captured(self, image: QImage) -> None:
+        self._snip_overlay = None
+        self.main_panel.show_and_focus()
+        png_bytes = qimage_to_png_bytes(image)
+        if png_bytes:
+            self._start_panel_ocr_bytes(png_bytes)
+
+    def _on_snip_cancelled(self) -> None:
+        self._snip_overlay = None
+        self.main_panel.show_and_focus()
+
+    def _start_panel_ocr_bytes(self, png_bytes: bytes) -> None:
+        if not png_bytes:
+            return
+        self._cancel_panel_ocr_worker()
+        self.main_panel.set_ocr_busy(True, "正在进行本地离线 OCR 识图…")
+
+        worker = OCRWorker(image_bytes=png_bytes, parent=self)
+        self._panel_ocr_worker = worker
+        worker.finished_text.connect(lambda txt, w=worker: self._on_panel_ocr_finished(w, txt))
+        worker.error_occurred.connect(lambda err, w=worker: self._on_panel_ocr_error(w, err))
+        self._track_thread(worker)
+        worker.start()
+
+    def _start_panel_ocr_file(self, file_path: str) -> None:
+        if not file_path:
+            return
+        self._cancel_panel_ocr_worker()
+        self.main_panel.set_ocr_busy(True, "正在读取图片并进行本地离线 OCR 识图…")
+
+        worker = OCRWorker(image_path=file_path, parent=self)
+        self._panel_ocr_worker = worker
+        worker.finished_text.connect(lambda txt, w=worker: self._on_panel_ocr_finished(w, txt))
+        worker.error_occurred.connect(lambda err, w=worker: self._on_panel_ocr_error(w, err))
+        self._track_thread(worker)
+        worker.start()
+
+    def _on_panel_ocr_finished(self, worker: OCRWorker, text: str) -> None:
+        if worker is self._panel_ocr_worker:
+            self._panel_ocr_worker = None
+            self.main_panel.set_ocr_busy(False)
+            self.main_panel.apply_ocr_text(text, auto_translate=True)
+
+    def _on_panel_ocr_error(self, worker: OCRWorker, message: str) -> None:
+        if worker is self._panel_ocr_worker:
+            self._panel_ocr_worker = None
+            self.main_panel.set_ocr_busy(False, message.splitlines()[0])
 
     def _start_panel_segmentation(self, english_text: str, target_side: str, effective_mode: str) -> None:
         self._cancel_panel_seg_worker()
@@ -1400,6 +1490,13 @@ class AppController(QObject):
         self._shutdown_chat_window()
         self._shutdown_transcription_window()
 
+        self._cancel_panel_ocr_worker()
+        if self._snip_overlay is not None:
+            try:
+                self._snip_overlay.close()
+            except RuntimeError:
+                pass
+            self._snip_overlay = None
         if self._panel_worker is not None:
             self._panel_worker.cancel()
             self._panel_worker = None

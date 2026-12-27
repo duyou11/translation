@@ -2,10 +2,22 @@
 
 from __future__ import annotations
 
+from pathlib import Path
+
 import pyperclip
-from PySide6.QtCore import QEvent, QPoint, QRect, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import QGuiApplication, QKeyEvent, QMouseEvent, QResizeEvent, QTextCursor
+from PySide6.QtCore import QEvent, QMimeData, QPoint, QRect, QSize, Qt, QTimer, Signal
+from PySide6.QtGui import (
+    QDragEnterEvent,
+    QDropEvent,
+    QGuiApplication,
+    QImage,
+    QKeyEvent,
+    QMouseEvent,
+    QResizeEvent,
+    QTextCursor,
+)
 from PySide6.QtWidgets import (
+    QFileDialog,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -14,15 +26,18 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
+from app.ocr_engine import SUPPORTED_IMAGE_EXTENSIONS, qimage_to_png_bytes
 from app.translator import is_clause_or_sentence_selection, is_primarily_english
 from app.ui.icons import (
     create_app_icon,
     create_chat_icon,
     create_copy_icon,
+    create_image_icon,
     create_maximize_icon,
     create_mic_icon,
     create_restore_icon,
     create_settings_icon,
+    create_snip_icon,
     create_speaker_icon,
     create_stop_icon,
     create_waveform_icon,
@@ -112,16 +127,19 @@ class DirectionFlyoutPopup(QWidget):
 
 
 class SourceTextEdit(SelectableOutputEdit):
-    """Editable input QTextEdit with bottom-right [翻译 Translate | >] split button & English span lookup."""
+    """Editable input QTextEdit with bottom-right [翻译 Translate | >], image paste/drop OCR & span lookup."""
 
     # Emits "auto" | "zh_to_en" | "en_to_zh"
     submit_requested = Signal(str)
+    image_pasted = Signal(QImage)
+    image_file_dropped = Signal(str)
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent, read_only=False)
         self.setObjectName("SourceInput")
         self.setAcceptRichText(False)
-        self.setPlaceholderText("输入中文或英文（自动识别互译，Ctrl+Enter 快速翻译）…")
+        self.setAcceptDrops(True)
+        self.setPlaceholderText("输入中文或英文，或直接 Ctrl+V 粘贴截图 / 拖入图片识字翻译（Ctrl+Enter 快速翻译）…")
         self.set_ai_analysis_enabled(False)
         self.set_offline_lookup_enabled(False)
         self.textChanged.connect(self._on_user_text_edited)
@@ -230,6 +248,54 @@ class SourceTextEdit(SelectableOutputEdit):
 
         super().keyPressEvent(event)
 
+    @staticmethod
+    def _first_image_path_from_mime(source: QMimeData) -> str:
+        if not source.hasUrls():
+            return ""
+        for url in source.urls():
+            if url.isLocalFile():
+                local = url.toLocalFile()
+                if Path(local).suffix.lower() in SUPPORTED_IMAGE_EXTENSIONS:
+                    return local
+        return ""
+
+    def insertFromMimeData(self, source: QMimeData) -> None:  # noqa: N802
+        if source.hasImage():
+            raw_img = source.imageData()
+            img = raw_img if isinstance(raw_img, QImage) else QImage()
+            if not img.isNull():
+                self.image_pasted.emit(img)
+                return
+
+        img_path = self._first_image_path_from_mime(source)
+        if img_path:
+            self.image_file_dropped.emit(img_path)
+            return
+
+        super().insertFromMimeData(source)
+
+    def dragEnterEvent(self, event: QDragEnterEvent) -> None:  # noqa: N802
+        if event.mimeData().hasImage() or self._first_image_path_from_mime(event.mimeData()):
+            event.acceptProposedAction()
+            return
+        super().dragEnterEvent(event)
+
+    def dropEvent(self, event: QDropEvent) -> None:  # noqa: N802
+        mime = event.mimeData()
+        if mime.hasImage():
+            raw_img = mime.imageData()
+            img = raw_img if isinstance(raw_img, QImage) else QImage()
+            if not img.isNull():
+                event.acceptProposedAction()
+                self.image_pasted.emit(img)
+                return
+        img_path = self._first_image_path_from_mime(mime)
+        if img_path:
+            event.acceptProposedAction()
+            self.image_file_dropped.emit(img_path)
+            return
+        super().dropEvent(event)
+
 
 class MainInputPanel(QWidget):
     """Frameless rounded desktop widget with vertical source_input & streaming target_output."""
@@ -240,6 +306,9 @@ class MainInputPanel(QWidget):
     chat_requested = Signal()
     transcription_requested = Signal()
     mic_toggle_requested = Signal()
+    ocr_image_requested = Signal(bytes)
+    ocr_file_requested = Signal(str)
+    screen_snip_requested = Signal()
     # Emits (selected_snippet, full_translation, source_text)
     analysis_requested = Signal(str, str, str)
     analysis_cancelled = Signal()
@@ -394,6 +463,24 @@ class MainInputPanel(QWidget):
         src_header.addWidget(src_label)
         src_header.addStretch(1)
 
+        self._snip_btn = QPushButton(" 截屏", self._card)
+        self._snip_btn.setObjectName("CopyBtn")
+        self._snip_btn.setIcon(create_snip_icon(12, "#475569"))
+        self._snip_btn.setIconSize(QSize(12, 12))
+        self._snip_btn.setToolTip("框选屏幕区域进行本地离线 OCR 识字翻译（也可先用 Win+Shift+S 截图后直接 Ctrl+V 粘贴）")
+        self._snip_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._snip_btn.clicked.connect(self.screen_snip_requested.emit)
+        src_header.addWidget(self._snip_btn)
+
+        self._ocr_file_btn = QPushButton(" 识图", self._card)
+        self._ocr_file_btn.setObjectName("CopyBtn")
+        self._ocr_file_btn.setIcon(create_image_icon(12, "#1D4ED8"))
+        self._ocr_file_btn.setIconSize(QSize(12, 12))
+        self._ocr_file_btn.setToolTip("选择本地图片进行离线 OCR 识字翻译（也支持直接拖入图片或 Ctrl+V 粘贴截图）")
+        self._ocr_file_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._ocr_file_btn.clicked.connect(self._pick_image_for_ocr)
+        src_header.addWidget(self._ocr_file_btn)
+
         self._mic_btn = QPushButton(" 语音输入", self._card)
         self._mic_btn.setObjectName("MicBtn")
         self._mic_btn.setProperty("recording", False)
@@ -420,6 +507,8 @@ class MainInputPanel(QWidget):
         self.source_input.selection_text_changed.connect(self._on_source_selection_changed)
         self.source_input.analyze_requested.connect(self._emit_analysis_request)
         self.source_input.offline_lookup_requested.connect(self._on_editor_offline_lookup)
+        self.source_input.image_pasted.connect(self._on_source_image_pasted)
+        self.source_input.image_file_dropped.connect(self.ocr_file_requested.emit)
         top_section.addWidget(self.source_input, 1)
 
         root.addLayout(top_section, 1)
@@ -844,6 +933,42 @@ class MainInputPanel(QWidget):
         self._sync_button_state()
         self.source_input.setFocus()
         self._status_label.setText("语音转写完成 · 可直接点击「翻译 Translate」或 Ctrl+Enter")
+
+    def _on_source_image_pasted(self, image: QImage) -> None:
+        png_bytes = qimage_to_png_bytes(image)
+        if png_bytes:
+            self.ocr_image_requested.emit(png_bytes)
+
+    def _pick_image_for_ocr(self) -> None:
+        path, _ = QFileDialog.getOpenFileName(
+            self,
+            "选择要离线识字翻译的图片",
+            "",
+            "图片文件 (*.png *.jpg *.jpeg *.webp *.bmp *.tif *.tiff);;所有文件 (*.*)",
+        )
+        if path:
+            self.ocr_file_requested.emit(path)
+
+    def set_ocr_busy(self, busy: bool, message: str = "") -> None:
+        self._snip_btn.setEnabled(not busy)
+        self._ocr_file_btn.setEnabled(not busy)
+        self._ocr_file_btn.setText(" 识图中…" if busy else " 识图")
+        if message:
+            self._status_label.setText(message)
+
+    def apply_ocr_text(self, recognized_text: str, auto_translate: bool = True) -> None:
+        cleaned = recognized_text.strip()
+        if not cleaned:
+            return
+        self.source_input.setPlainText(cleaned)
+        cursor = self.source_input.textCursor()
+        cursor.movePosition(cursor.MoveOperation.End)
+        self.source_input.setTextCursor(cursor)
+        self._sync_button_state()
+        self.source_input.setFocus()
+        self._status_label.setText("本地 OCR 识图完成 · 正在自动翻译…")
+        if auto_translate:
+            self._trigger_translate("auto")
 
     def _trigger_speak(self) -> None:
         active_en = self._active_english_editor()

@@ -18,5 +18,9 @@ scipy>=1.11.0
 onnxruntime>=1.17.0
 faster-whisper>=1.1.0
 
+# 纯离线轻量 OCR 识图引擎（可选：截图粘贴/拖图/截屏识字，复用 onnxruntime，免 PyTorch）
+rapidocr-onnxruntime>=1.4.0
+pillow>=10.0.0
+
 # 方案 A 纯离线神经机翻（可选：Argos Translate；方案 B Ollama 直接复用 openai 协议无需额外包）
 # argostranslate>=1.9.6

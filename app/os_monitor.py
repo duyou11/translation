@@ -15,7 +15,8 @@ import keyboard
 import pyperclip
 from pynput import keyboard as pynput_keyboard
 from pynput import mouse as pynput_mouse
-from PySide6.QtCore import QObject, QThread, Signal
+from PySide6.QtCore import QAbstractNativeEventFilter, QCoreApplication, QObject, QThread, Qt, Signal
+from PySide6.QtWidgets import QWidget
 
 # Processes whose mouse drags must NEVER trigger synthetic Ctrl+C text selection capture
 EXCLUDED_PROCESS_NAMES = {
@@ -689,19 +690,156 @@ class SelectionCaptureWorker(QThread):
             self.text_captured.emit(self._request_id, text)
 
 
+_WM_HOTKEY = 0x0312
+_MOD_ALT = 0x0001
+_MOD_CONTROL = 0x0002
+_MOD_SHIFT = 0x0004
+_MOD_WIN = 0x0008
+_MOD_NOREPEAT = 0x4000
+_ERROR_HOTKEY_ALREADY_REGISTERED = 1409
+
+_WIN32_MOD_MAP: dict[str, int] = {
+    "alt": _MOD_ALT,
+    "ctrl": _MOD_CONTROL,
+    "control": _MOD_CONTROL,
+    "shift": _MOD_SHIFT,
+    "win": _MOD_WIN,
+    "windows": _MOD_WIN,
+    "meta": _MOD_WIN,
+    "super": _MOD_WIN,
+}
+
+_WIN32_VK_MAP: dict[str, int] = {
+    "space": 0x20,
+    "tab": 0x09,
+    "enter": 0x0D,
+    "return": 0x0D,
+    "esc": 0x1B,
+    "escape": 0x1B,
+    "backspace": 0x08,
+    "delete": 0x2E,
+    "del": 0x2E,
+    "insert": 0x2D,
+    "ins": 0x2D,
+    "home": 0x24,
+    "end": 0x23,
+    "pageup": 0x21,
+    "pgup": 0x21,
+    "pagedown": 0x22,
+    "pgdn": 0x22,
+    "up": 0x26,
+    "down": 0x28,
+    "left": 0x25,
+    "right": 0x27,
+    "`": 0xC0,
+    "grave": 0xC0,
+    "tilde": 0xC0,
+    "-": 0xBD,
+    "minus": 0xBD,
+    "=": 0xBB,
+    "equal": 0xBB,
+    "[": 0xDB,
+    "]": 0xDD,
+    ";": 0xBA,
+    "'": 0xDE,
+    ",": 0xBC,
+    ".": 0xBE,
+    "/": 0xBF,
+    "\\": 0xDC,
+}
+
+
+def _parse_win32_hotkey(hotkey: str) -> tuple[int, int]:
+    """Parse a human hotkey string like 'alt+space' or 'ctrl+shift+q' into (fsModifiers, vk)."""
+    parts = [p.strip().lower() for p in hotkey.split("+") if p.strip()]
+    if not parts:
+        raise ValueError("快捷键不能为空")
+
+    mods = 0
+    vk: Optional[int] = None
+    for part in parts:
+        if part in _WIN32_MOD_MAP:
+            mods |= _WIN32_MOD_MAP[part]
+            continue
+        if vk is not None:
+            raise ValueError(f"不支持多个主键组合：'{hotkey}'")
+        if part in _WIN32_VK_MAP:
+            vk = _WIN32_VK_MAP[part]
+        elif len(part) == 1 and ("a" <= part <= "z" or "0" <= part <= "9"):
+            vk = ord(part.upper())
+        elif part.startswith("f") and part[1:].isdigit():
+            fn = int(part[1:])
+            if 1 <= fn <= 24:
+                vk = 0x70 + (fn - 1)
+            else:
+                raise ValueError(f"不支持的功能键：'{part}'")
+        else:
+            raise ValueError(f"无法识别的按键名称：'{part}'")
+
+    if vk is None:
+        raise ValueError(f"快捷键 '{hotkey}' 缺少主键（例如 space、q、t 等）")
+    if mods == 0 and not (0x70 <= vk <= 0x87):
+        raise ValueError("请搭配修饰键使用（如 alt+space、alt+q 或 ctrl+alt+t），避免影响正常打字")
+    return mods, vk
+
+
+class _Win32HotkeyEventFilter(QAbstractNativeEventFilter):
+    """Qt native event filter receiving kernel-dispatched WM_HOTKEY messages."""
+
+    def __init__(self, hotkey_id: int, callback) -> None:
+        super().__init__()
+        self._hotkey_id = hotkey_id
+        self._callback = callback
+
+    def nativeEventFilter(self, eventType, message):  # noqa: N802
+        if eventType in (b"windows_generic_MSG", b"windows_dispatcher_MSG"):
+            try:
+                msg = ctypes.cast(int(message), ctypes.POINTER(wintypes.MSG)).contents
+                if msg.message == _WM_HOTKEY and msg.wParam == self._hotkey_id:
+                    self._callback()
+                    return True, 0
+            except Exception:
+                pass
+        return False, 0
+
+
 class GlobalHotkeyManager(QObject):
-    """Registers and manages the system-wide toggle hotkey using the keyboard library."""
+    """System-wide toggle hotkey manager using native Win32 RegisterHotKey (immune to hook drops & UIPI)."""
 
     hotkey_triggered = Signal()
+    _HOTKEY_ID = 0x5452  # 'TR'
 
     def __init__(self, parent=None) -> None:
         super().__init__(parent)
         self._handle = None
         self._current_hotkey: str = ""
+        self._win32_registered = False
+        self._msg_widget: Optional[QWidget] = None
+        self._native_filter: Optional[_Win32HotkeyEventFilter] = None
+        self._user32_hk = None
+
+        if sys.platform == "win32":
+            self._user32_hk = ctypes.WinDLL("user32", use_last_error=True)
+            self._user32_hk.RegisterHotKey.argtypes = [
+                wintypes.HWND,
+                ctypes.c_int,
+                wintypes.UINT,
+                wintypes.UINT,
+            ]
+            self._user32_hk.RegisterHotKey.restype = wintypes.BOOL
+            self._user32_hk.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
+            self._user32_hk.UnregisterHotKey.restype = wintypes.BOOL
 
     @property
     def current_hotkey(self) -> str:
         return self._current_hotkey
+
+    def _ensure_win32_filter(self) -> None:
+        if self._native_filter is None:
+            app = QCoreApplication.instance()
+            if app is not None:
+                self._native_filter = _Win32HotkeyEventFilter(self._HOTKEY_ID, self._on_hotkey)
+                app.installNativeEventFilter(self._native_filter)
 
     def register(self, hotkey: str) -> tuple[bool, str]:
         """Register or replace the active global hotkey."""
@@ -710,6 +848,30 @@ class GlobalHotkeyManager(QObject):
             return False, "快捷键不能为空。"
 
         self.unregister()
+
+        if sys.platform == "win32" and self._user32_hk is not None:
+            try:
+                mods, vk = _parse_win32_hotkey(cleaned)
+            except ValueError as exc:
+                return False, str(exc)
+
+            self._ensure_win32_filter()
+            ok = bool(self._user32_hk.RegisterHotKey(None, self._HOTKEY_ID, mods | _MOD_NOREPEAT, vk))
+            if ok:
+                self._win32_registered = True
+                self._current_hotkey = cleaned
+                return True, ""
+
+            err_code = ctypes.get_last_error()
+            if err_code == _ERROR_HOTKEY_ALREADY_REGISTERED:
+                return (
+                    False,
+                    f"全局快捷键 '{cleaned}' 已被系统或其他软件占用（如 PowerToys / 快捷搜索等），"
+                    "请在「设置」中更换其他快捷键（如 alt+q 或 ctrl+alt+t）。",
+                )
+            return False, f"系统快捷键 '{cleaned}' 注册失败（Win32 错误码 {err_code}），请在设置中尝试更换。"
+
+        # Non-Windows fallback via keyboard library
         try:
             self._handle = keyboard.add_hotkey(
                 cleaned,
@@ -725,13 +887,20 @@ class GlobalHotkeyManager(QObject):
             return False, f"全局快捷键 '{cleaned}' 注册失败：{exc}"
 
     def unregister(self) -> None:
+        if self._win32_registered and self._user32_hk is not None:
+            try:
+                self._user32_hk.UnregisterHotKey(None, self._HOTKEY_ID)
+            except Exception:
+                pass
+            self._win32_registered = False
+
         if self._handle is not None:
             try:
                 keyboard.remove_hotkey(self._handle)
             except Exception:
                 pass
             self._handle = None
-            self._current_hotkey = ""
+        self._current_hotkey = ""
 
     def _on_hotkey(self) -> None:
         self.hotkey_triggered.emit()
